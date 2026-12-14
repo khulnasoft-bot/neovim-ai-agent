@@ -48,7 +48,7 @@ local function vibe(context, opts)
   --- once cleanup function wrapper.
   ---
   --- i think an interface, CleanUpI could be something that is worth it :)
-  context:start_request(make_observer(context, function(status, response)
+  context:start_request(make_observer(function(status, response)
     if status == "cancelled" then
       logger:debug("request cancelled for search")
     elseif status == "failed" then
@@ -59,7 +59,6 @@ local function vibe(context, opts)
       )
     elseif status == "success" then
       finish_vibe(context, response)
-      context.neovim_ai_agent:sync()
     end
   end))
 end

@@ -124,6 +124,7 @@ end
 --- @param data neovim_ai_agent.Prompt.Serialized
 --- @return neovim_ai_agent.Prompt
 function Prompt.deserialize(neovim_ai_agent, data)
+  local xid = get_id()
   local prompt = setmetatable({
     neovim_ai_agent = neovim_ai_agent,
     data = data.data,
@@ -134,7 +135,10 @@ function Prompt.deserialize(neovim_ai_agent, data)
     --- we should only sync successful requests
     state = "success",
 
-    xid = get_id(),
+    xid = xid,
+    clean_ups = {},
+    marks = {},
+    logger = Logger:set_id(xid),
   }, Prompt)
   assert(prompt:valid(), "prompt is not valid from data")
   return prompt
@@ -262,8 +266,25 @@ function Prompt:_observer(obs)
       self.state = status
       sync_status_window(self)
       if obs then
-        obs.on_complete(status, res)
+        local ok, err = pcall(obs.on_complete, status, res)
+        if not ok then
+          self.logger:error(
+            "observer on_complete callback failed",
+            "operation",
+            self.operation,
+            "status",
+            status,
+            "error",
+            err
+          )
+          if self.state == "success" then
+            self.state = "failed"
+          end
+        end
       end
+      vim.schedule(function()
+        self:_terminate()
+      end)
     end,
     on_stderr = function(line)
       if obs then
@@ -390,14 +411,41 @@ function Prompt:qfix_data()
 end
 
 function Prompt:stop()
+  if self._stopped then
+    return
+  end
+  self._stopped = true
+
   self:cancel()
   self:clear_marks()
 
-  for _, cb in ipairs(self.clean_ups) do
-    cb()
+  for _, cb in ipairs(self.clean_ups or {}) do
+    local ok, err = pcall(cb)
+    if not ok then
+      self.logger:error(
+        "clean_up callback failed",
+        "operation",
+        self.operation,
+        "error",
+        err
+      )
+    end
   end
 
   sync_status_window(self)
+end
+
+--- The single terminal boundary for a request. Cleanup and state
+--- synchronization run exactly once no matter how the request ended.
+function Prompt:_terminate()
+  if self._terminated then
+    return
+  end
+  self._terminated = true
+  self:stop()
+  if self.neovim_ai_agent then
+    self.neovim_ai_agent:sync()
+  end
 end
 
 --- @param clean_up fun(): nil
