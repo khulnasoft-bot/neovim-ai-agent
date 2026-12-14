@@ -17,6 +17,7 @@ end
 --- @field display_errors boolean
 --- @field auto_add_skills boolean
 --- @field provider_override neovim_ai_agent.Providers.BaseProvider | nil
+--- @field provider_timeout number | nil
 --- @field __view_log_idx number
 --- @field __tmp_dir string | nil
 
@@ -31,6 +32,7 @@ end
 --- @field display_errors boolean
 --- @field provider_override neovim_ai_agent.Providers.BaseProvider?
 --- @field provider_extra_args string[]
+--- @field provider_timeout number?
 --- @field rules neovim_ai_agent.Agents.Rules
 --- @field tracking neovim_ai_agent.State.Tracking
 --- @field status_window neovim_ai_agent.StatusWindow?
@@ -77,6 +79,7 @@ function State.new(opts)
 
   neovim_ai_agent_state.provider_override = opts.provider
   neovim_ai_agent_state.provider_extra_args = opts.provider_extra_args or {}
+  neovim_ai_agent_state.provider_timeout = opts.provider_timeout
   neovim_ai_agent_state.completion = opts.completion or default_completion()
   neovim_ai_agent_state.completion.custom_rules = neovim_ai_agent_state.completion.custom_rules
     or {}

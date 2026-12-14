@@ -55,6 +55,10 @@ end
 --- @field md_files? string[]
 --- @field provider? neovim_ai_agent.Providers.BaseProvider
 --- @field provider_extra_args? string[]
+--- extra arguments appended to the provider command.  Dangerous flags that
+--- bypass permission prompts (see provider capabilities) are opt-in here
+--- @field provider_timeout? number
+--- milliseconds before a provider process is killed; nil means no timeout
 --- @field display_errors? boolean
 --- @field auto_add_skills? boolean
 --- @field completion? neovim_ai_agent.Completion
@@ -411,6 +415,19 @@ function neovim_ai_agent.setup(opts)
     assert(
       type(opts.provider_extra_args) == "table",
       "opts.provider_extra_args must be a table"
+    )
+    for i, arg in ipairs(opts.provider_extra_args) do
+      assert(
+        type(arg) == "string" and arg ~= "",
+        "opts.provider_extra_args[" .. i .. "] must be a non-empty string"
+      )
+    end
+  end
+
+  if opts.provider_timeout ~= nil then
+    assert(
+      type(opts.provider_timeout) == "number" and opts.provider_timeout > 0,
+      "opts.provider_timeout must be a positive number"
     )
   end
 

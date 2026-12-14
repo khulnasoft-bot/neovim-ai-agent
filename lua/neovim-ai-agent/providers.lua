@@ -17,11 +17,43 @@ local function once(fn)
   end
 end
 
+--- @class neovim_ai_agent.Providers.Capabilities
+--- @field default_model string | nil
+--- @field model_listing "dynamic" | "static" | "none"
+--- how models can be discovered: "dynamic" runs the provider CLI,
+--- "static" returns a hardcoded list, "none" means unsupported
+--- @field sessions boolean
+--- whether the provider supports session/follow-up requests
+--- @field trust_policy "none" | "opt_in_flags"
+--- "opt_in_flags" means the provider has dangerous flags that bypass
+--- permission prompts; they must be enabled explicitly through
+--- provider_extra_args and never appear in the default command
+--- @field dangerous_flags string[]
+--- flags that bypass permission prompts, for documentation purposes
+
 --- @class neovim_ai_agent.Providers.BaseProvider
 --- @field _build_command fun(self, query: string, context: neovim_ai_agent.Prompt): string[]
 --- @field _get_provider_name fun(self: neovim_ai_agent.Providers.BaseProvider): string
 --- @field _get_default_model fun(): string
+--- @field capabilities neovim_ai_agent.Providers.Capabilities?
 local BaseProvider = {}
+
+--- Default capabilities for providers that do not declare their own.
+BaseProvider.capabilities = {
+  model_listing = "none",
+  sessions = false,
+  trust_policy = "none",
+  dangerous_flags = {},
+}
+
+--- @return neovim_ai_agent.Providers.Capabilities
+function BaseProvider:_capabilities()
+  local caps =
+    vim.tbl_extend("force", BaseProvider.capabilities, self.capabilities or {})
+  caps.default_model = self._get_default_model and self._get_default_model()
+    or nil
+  return caps
+end
 
 --- @param callback fun(models: string[]|nil, err: string|nil): nil
 function BaseProvider.fetch_models(callback)
@@ -53,13 +85,34 @@ function BaseProvider:_retrieve_response(context)
   return true, str
 end
 
+local STDERR_TAIL_LINES = 20
+
+--- @param command any
+--- @return boolean, string | nil
+local function validate_command(command)
+  if type(command) ~= "table" or #command == 0 then
+    return false, "provider command must be a non-empty list of arguments"
+  end
+  for i, arg in ipairs(command) do
+    if type(arg) ~= "string" or arg == "" then
+      return false,
+        string.format(
+          "provider command argument %d must be a non-empty string",
+          i
+        )
+    end
+  end
+  return true, nil
+end
+
 --- @param query string
 --- @param context neovim_ai_agent.Prompt
 --- @param observer neovim_ai_agent.Providers.Observer
 function BaseProvider:make_request(query, context, observer)
   observer.on_start()
 
-  local logger = context.logger:set_area(self:_get_provider_name())
+  local provider_name = self:_get_provider_name()
+  local logger = context.logger:set_area(provider_name)
   logger:debug("make_request", "tmp_file", context.tmp_file)
 
   local once_complete = once(
@@ -77,12 +130,33 @@ function BaseProvider:make_request(query, context, observer)
   if #extra_args > 0 then
     vim.list_extend(command, extra_args)
   end
+
+  local valid, cmd_err = validate_command(command)
+  if not valid then
+    once_complete("failed", string.format("%s: %s", provider_name, cmd_err))
+    return
+  end
+
+  if vim.fn.executable(command[1]) ~= 1 then
+    once_complete(
+      "failed",
+      string.format("%s: executable not found: %s", provider_name, command[1])
+    )
+    return
+  end
+
   logger:debug("make_request", "command", command)
+
+  --- @type string[]
+  local stderr_tail = {}
 
   local proc = vim.system(
     command,
     {
       text = true,
+      timeout = context.neovim_ai_agent
+          and context.neovim_ai_agent.provider_timeout
+        or nil,
       stdout = vim.schedule_wrap(function(err, data)
         logger:debug("stdout", "data", data)
         if context:is_cancelled() then
@@ -105,7 +179,11 @@ function BaseProvider:make_request(query, context, observer)
         if err and err ~= "" then
           logger:debug("stderr#error", "err", err)
         end
-        if not err then
+        if not err and data then
+          table.insert(stderr_tail, data)
+          if #stderr_tail > STDERR_TAIL_LINES then
+            table.remove(stderr_tail, 1)
+          end
           observer.on_stderr(data)
         end
       end),
@@ -117,11 +195,16 @@ function BaseProvider:make_request(query, context, observer)
         return
       end
       if obj.code ~= 0 then
-        local str =
-          string.format("process exit code: %d\n%s", obj.code, vim.inspect(obj))
+        local str = string.format(
+          "%s: process failed (code: %s, signal: %s)\n%s",
+          provider_name,
+          tostring(obj.code),
+          tostring(obj.signal),
+          table.concat(stderr_tail, "")
+        )
         once_complete("failed", str)
         logger:fatal(
-          self:_get_provider_name() .. " make_query failed: " .. str,
+          provider_name .. " make_query failed: " .. str,
           "obj from results",
           obj
         )
@@ -133,7 +216,7 @@ function BaseProvider:make_request(query, context, observer)
           else
             once_complete(
               "failed",
-              "unable to retrieve response from temp file"
+              provider_name .. ": unable to retrieve response from temp file"
             )
           end
         end)
@@ -146,6 +229,9 @@ end
 
 --- @class OpenCodeProvider : neovim_ai_agent.Providers.BaseProvider
 local OpenCodeProvider = setmetatable({}, { __index = BaseProvider })
+OpenCodeProvider.capabilities = {
+  model_listing = "dynamic",
+}
 
 --- @param query string
 --- @param context neovim_ai_agent.Prompt
@@ -187,14 +273,20 @@ end
 
 --- @class ClaudeCodeProvider : neovim_ai_agent.Providers.BaseProvider
 local ClaudeCodeProvider = setmetatable({}, { __index = BaseProvider })
+ClaudeCodeProvider.capabilities = {
+  model_listing = "static",
+  trust_policy = "opt_in_flags",
+  dangerous_flags = { "--dangerously-skip-permissions" },
+}
 
 --- @param query string
 --- @param context neovim_ai_agent.Prompt
 --- @return string[]
 function ClaudeCodeProvider._build_command(_, query, context)
+  -- dangerous flags such as "--dangerously-skip-permissions" are opt-in:
+  -- pass them through provider_extra_args
   return {
     "claude",
-    "--dangerously-skip-permissions",
     "--model",
     context.model,
     "--print",
@@ -232,17 +324,20 @@ end
 
 --- @class CursorAgentProvider : neovim_ai_agent.Providers.BaseProvider
 local CursorAgentProvider = setmetatable({}, { __index = BaseProvider })
+CursorAgentProvider.capabilities = {
+  model_listing = "dynamic",
+  trust_policy = "opt_in_flags",
+  dangerous_flags = { "--trust", "--force" },
+}
 
 --- @param query string
 --- @param context neovim_ai_agent.Prompt
 --- @return string[]
 function CursorAgentProvider._build_command(_, query, context)
-  -- TODO: trust is sort of a hack and should probably be removed in favor of having a
-  -- trust flag from the setup call
+  -- "--trust" and "--force" bypass directory trust and command prompts;
+  -- they are opt-in through provider_extra_args
   return {
     "cursor-agent",
-    "--trust", -- directories are always trusted and can be ran in
-    "--force", -- allows for commands to run
     "--model",
     context.model,
     "--print",
@@ -283,18 +378,23 @@ end
 
 --- @class KiroProvider : neovim_ai_agent.Providers.BaseProvider
 local KiroProvider = setmetatable({}, { __index = BaseProvider })
+KiroProvider.capabilities = {
+  trust_policy = "opt_in_flags",
+  dangerous_flags = { "--trust-all-tools" },
+}
 
 --- @param query string
 --- @param context neovim_ai_agent.Prompt
 --- @return string[]
 function KiroProvider._build_command(_, query, context)
+  -- "--trust-all-tools" bypasses tool permission prompts; it is opt-in
+  -- through provider_extra_args
   return {
     "kiro-cli",
     "chat",
     "--no-interactive",
     "--model",
     context.model,
-    "--trust-all-tools",
     query,
   }
 end
