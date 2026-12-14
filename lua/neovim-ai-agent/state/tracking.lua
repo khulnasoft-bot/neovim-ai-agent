@@ -1,4 +1,5 @@
 local Prompt = require("neovim-ai-agent.prompt")
+local Providers = require("neovim-ai-agent.providers")
 
 --- @class neovim_ai_agent.State.Tracking.Serialized
 --- @field requests neovim_ai_agent.Prompt.Serialized[]
@@ -11,6 +12,7 @@ local Prompt = require("neovim-ai-agent.prompt")
 ---
 --- @class neovim_ai_agent.State.Tracking.Config.Options
 --- @field serialize_counts neovim_ai_agent.State.Tracking.Config.Options.Counts | nil
+--- @field terminal_counts { failed: number?, cancelled: number? } | nil
 
 --- @class neovim_ai_agent.State.Tracking.Config
 --- @field serialize_counts table<neovim_ai_agent.Prompt.Operation, number>
@@ -36,10 +38,21 @@ function Tracking.new(neovim_ai_agent, previous_state)
     return tracking
   end
 
+  local provider_restored = false
   for _, d in ipairs(previous_state.requests or {}) do
     local prompt = Prompt.deserialize(neovim_ai_agent, d)
     table.insert(tracking.history, prompt)
     tracking.id_to_request[prompt.xid] = prompt
+
+    if
+      not provider_restored
+      and neovim_ai_agent.provider_override == nil
+      and type(d.provider) == "string"
+      and Providers[d.provider]
+    then
+      neovim_ai_agent.provider_override = Providers[d.provider]
+      provider_restored = true
+    end
   end
 
   return tracking
@@ -161,8 +174,27 @@ function Tracking:serialize()
     end
   end
 
+  --- bounded failed/cancelled history, disabled unless configured
+  local tc = Tracking.__config.terminal_counts
+  for state, max in pairs(tc) do
+    if max > 0 then
+      local candidates = {}
+      for _, r in ipairs(self.history) do
+        if r.state == state then
+          table.insert(candidates, r)
+        end
+      end
+      table.sort(candidates, function(a, b)
+        return (a.started_at or 0) > (b.started_at or 0)
+      end)
+      for i = 1, math.min(max, #candidates) do
+        table.insert(requests, candidates[i])
+      end
+    end
+  end
+
   table.sort(requests, function(a, b)
-    return a.started_at > b.started_at
+    return (a.started_at or 0) > (b.started_at or 0)
   end)
   local serialized = {}
   for _, r in ipairs(requests) do
@@ -181,6 +213,11 @@ Tracking.__config = {
     tutorial = 3,
     visual = 0,
   },
+  --- bounds for persisting failed/cancelled requests; 0 disables
+  terminal_counts = {
+    failed = 0,
+    cancelled = 0,
+  },
 }
 
 --- @param opts neovim_ai_agent.State.Tracking.Config.Options
@@ -196,6 +233,13 @@ function Tracking.setup(opts)
     sa.search = opts_sa.search or sa.search
     sa.tutorial = opts_sa.tutorial or sa.tutorial
     sa.visual = opts_sa.visual or sa.visual
+  end
+
+  local tc = opts.terminal_counts
+  if tc then
+    local terminal = config.terminal_counts
+    terminal.failed = tc.failed or terminal.failed
+    terminal.cancelled = tc.cancelled or terminal.cancelled
   end
 end
 
