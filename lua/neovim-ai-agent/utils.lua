@@ -76,6 +76,7 @@ function M.write_file_json_safe(obj, path)
   end
 
   pcall(fh.write, fh, obj_str)
+  pcall(fh.close, fh)
 end
 
 return M

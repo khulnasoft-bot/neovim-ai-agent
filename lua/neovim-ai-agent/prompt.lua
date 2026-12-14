@@ -32,6 +32,10 @@ local filetype_map = {
 --- @class neovim_ai_agent.Prompt.Serialized
 --- @field data neovim_ai_agent.Prompt.Data
 --- @field user_prompt string
+--- @field state neovim_ai_agent.Prompt.EndingState?
+--- @field operation neovim_ai_agent.Prompt.Operation?
+--- @field started_at number?
+--- @field provider string?
 --- @class neovim_ai_agent.Prompt.Data.Search
 --- @field type "search"
 --- @field qfix_items neovim_ai_agent.Search.Result[]
@@ -128,15 +132,20 @@ end
 --- @return neovim_ai_agent.Prompt
 function Prompt.deserialize(neovim_ai_agent, data)
   local xid = get_id()
+  local state = data.state
+  if state ~= "failed" and state ~= "cancelled" then
+    state = "success"
+  end
   local prompt = setmetatable({
     neovim_ai_agent = neovim_ai_agent,
     data = data.data,
     operation = data.data.type,
     user_prompt = data.user_prompt,
-    started_at = Time.now(),
+    started_at = type(data.started_at) == "number" and data.started_at
+      or Time.now(),
 
-    --- we should only sync successful requests
-    state = "success",
+    --- we should only sync completed requests
+    state = state,
 
     xid = xid,
     clean_ups = {},
@@ -150,10 +159,25 @@ end
 
 --- @return neovim_ai_agent.Prompt.Serialized
 function Prompt:serialize()
-  assert(self.state == "success", "you can only serialize successful prompts")
+  assert(
+    self.state == "success"
+      or self.state == "failed"
+      or self.state == "cancelled",
+    "you can only serialize completed prompts"
+  )
+  local provider = self.neovim_ai_agent.provider_override
+    or BaseProvider.OpenCodeProvider
+  local provider_name = nil
+  if provider and provider._get_provider_name then
+    provider_name = provider:_get_provider_name()
+  end
   return {
     data = self.data,
     user_prompt = self.user_prompt,
+    state = self.state,
+    operation = self.operation,
+    started_at = self.started_at,
+    provider = provider_name,
   }
 end
 
