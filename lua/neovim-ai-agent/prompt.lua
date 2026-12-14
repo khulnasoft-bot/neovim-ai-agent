@@ -6,6 +6,7 @@ local copy = utils.copy
 local get_id = require("neovim-ai-agent.id")
 local Range = require("neovim-ai-agent.geo").Range
 local Time = require("neovim-ai-agent.time")
+local QFix = require("neovim-ai-agent.ops.qfix")
 
 --- you can only set those marks after the visual selection is removed
 local function set_selection_marks()
@@ -31,6 +32,10 @@ local filetype_map = {
 --- @class neovim_ai_agent.Prompt.Serialized
 --- @field data neovim_ai_agent.Prompt.Data
 --- @field user_prompt string
+--- @field state neovim_ai_agent.Prompt.EndingState?
+--- @field operation neovim_ai_agent.Prompt.Operation?
+--- @field started_at number?
+--- @field provider string?
 --- @class neovim_ai_agent.Prompt.Data.Search
 --- @field type "search"
 --- @field qfix_items neovim_ai_agent.Search.Result[]
@@ -66,6 +71,7 @@ local filetype_map = {
 --- @field agent_context string[]
 --- @field tmp_file string
 --- @field marks table<string, neovim_ai_agent.Mark>
+--- @field qfix_marks table<number, neovim_ai_agent.Mark>?
 --- @field logger neovim_ai_agent.Logger
 --- @field xid number
 --- @field clean_ups (fun(): nil)[]
@@ -111,6 +117,7 @@ local function set_defaults(context, neovim_ai_agent)
   context.xid = xid
   context.full_path = full_path
   context.marks = {}
+  context.qfix_marks = {}
   context.started_at = Time.now()
 end
 
@@ -125,19 +132,25 @@ end
 --- @return neovim_ai_agent.Prompt
 function Prompt.deserialize(neovim_ai_agent, data)
   local xid = get_id()
+  local state = data.state
+  if state ~= "failed" and state ~= "cancelled" then
+    state = "success"
+  end
   local prompt = setmetatable({
     neovim_ai_agent = neovim_ai_agent,
     data = data.data,
     operation = data.data.type,
     user_prompt = data.user_prompt,
-    started_at = Time.now(),
+    started_at = type(data.started_at) == "number" and data.started_at
+      or Time.now(),
 
-    --- we should only sync successful requests
-    state = "success",
+    --- we should only sync completed requests
+    state = state,
 
     xid = xid,
     clean_ups = {},
     marks = {},
+    qfix_marks = {},
     logger = Logger:set_id(xid),
   }, Prompt)
   assert(prompt:valid(), "prompt is not valid from data")
@@ -146,10 +159,25 @@ end
 
 --- @return neovim_ai_agent.Prompt.Serialized
 function Prompt:serialize()
-  assert(self.state == "success", "you can only serialize successful prompts")
+  assert(
+    self.state == "success"
+      or self.state == "failed"
+      or self.state == "cancelled",
+    "you can only serialize completed prompts"
+  )
+  local provider = self.neovim_ai_agent.provider_override
+    or BaseProvider.OpenCodeProvider
+  local provider_name = nil
+  if provider and provider._get_provider_name then
+    provider_name = provider:_get_provider_name()
+  end
   return {
     data = self.data,
     user_prompt = self.user_prompt,
+    state = self.state,
+    operation = self.operation,
+    started_at = self.started_at,
+    provider = provider_name,
   }
 end
 
@@ -204,10 +232,18 @@ function Prompt.visual(neovim_ai_agent)
   return context
 end
 
+--- Canonical one-line summary. Non-success terminal states are prefixed so
+--- history lists stay unambiguous (e.g. "failed search: find bugs").
 --- @return string
 function Prompt:summary()
   local prompt_str = utils.split_with_count(self.user_prompt, 8)
-  return string.format("%s: %s", self.operation, table.concat(prompt_str, " "))
+  local prefix = self.state ~= "success" and (self.state .. " ") or ""
+  return string.format(
+    "%s%s: %s",
+    prefix,
+    self.operation,
+    table.concat(prompt_str, " ")
+  )
 end
 
 --- @param neovim_ai_agent neovim_ai_agent.State
@@ -252,7 +288,7 @@ end
 
 --- @type table<string, table<string, boolean>>
 local valid_transitions = {
-  ready = { requesting = true, cancelled = true },
+  ready = { requesting = true, cancelled = true, failed = true },
   requesting = { success = true, failed = true, cancelled = true },
   success = {},
   failed = {},
@@ -367,15 +403,22 @@ function Prompt:start_request(observer)
     'state is not "ready" when attempting to start a request'
   )
 
+  local obs = self:_observer(observer)
+  local provider = self.neovim_ai_agent.provider_override
+    or BaseProvider.OpenCodeProvider
+
   local ok = self:finalize()
-  l:assert(ok, "context failed to finalize")
+  if not ok then
+    l:error("context failed to finalize")
+    -- track the failed request so it shows up in history for debugging
+    self.neovim_ai_agent.tracking:track(self)
+    obs.on_complete("failed", "unable to prepare request files")
+    return
+  end
 
   --- TODO: create a prompt context class that can actually organize.
   --- do not do this during the request context refactoring, but next
   local prompt = table.concat(self.agent_context, "\n")
-  local obs = self:_observer(observer)
-  local provider = self.neovim_ai_agent.provider_override
-    or BaseProvider.OpenCodeProvider
 
   self:save_prompt(prompt)
   l:debug("start", "prompt", prompt)
@@ -633,6 +676,12 @@ function Prompt:clear_marks()
   for _, mark in pairs(self.marks) do
     mark:delete()
   end
+end
+
+--- Quickfix marks are kept after a successful request so reopened results
+--- keep tracking edits; they are released when the request leaves history.
+function Prompt:clear_qfix_marks()
+  QFix.clear(self)
 end
 
 return Prompt

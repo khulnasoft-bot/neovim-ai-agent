@@ -594,6 +594,8 @@ function M.capture_select_input(name, opts)
     M.clear_active_popups()
     opts.cb(true, line or "")
   end, { buffer = win.buf_id, nowait = true })
+
+  return win
 end
 
 function M.clear_active_popups()
