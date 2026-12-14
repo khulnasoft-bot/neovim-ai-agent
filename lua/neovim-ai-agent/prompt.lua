@@ -232,10 +232,18 @@ function Prompt.visual(neovim_ai_agent)
   return context
 end
 
+--- Canonical one-line summary. Non-success terminal states are prefixed so
+--- history lists stay unambiguous (e.g. "failed search: find bugs").
 --- @return string
 function Prompt:summary()
   local prompt_str = utils.split_with_count(self.user_prompt, 8)
-  return string.format("%s: %s", self.operation, table.concat(prompt_str, " "))
+  local prefix = self.state ~= "success" and (self.state .. " ") or ""
+  return string.format(
+    "%s%s: %s",
+    prefix,
+    self.operation,
+    table.concat(prompt_str, " ")
+  )
 end
 
 --- @param neovim_ai_agent neovim_ai_agent.State
