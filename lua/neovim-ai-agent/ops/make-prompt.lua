@@ -1,0 +1,33 @@
+local Completions = require("neovim-ai-agent.extensions.completions")
+local Agents = require("neovim-ai-agent.extensions.agents")
+
+--- @param context neovim_ai_agent.Prompt
+--- @param prompt string
+--- @param opts neovim_ai_agent.ops.Opts
+--- @return string, neovim_ai_agent.Reference[]
+return function(context, prompt, opts)
+  local user_prompt = opts.additional_prompt
+  assert(
+    user_prompt and type(user_prompt) == "string" and #user_prompt > 0,
+    "you must add a prompt to you request"
+  )
+
+  local full_prompt = prompt
+  full_prompt =
+    context.neovim_ai_agent.prompts.prompts.prompt(user_prompt, full_prompt)
+
+  local refs = Completions.parse(user_prompt)
+  local additional_rules = opts.additional_rules
+  if additional_rules then
+    for _, r in ipairs(additional_rules) do
+      local content = Agents.get_rule_content(r)
+      if content then
+        table.insert(refs, {
+          content = content,
+        })
+      end
+    end
+  end
+
+  return full_prompt, refs
+end

@@ -2,12 +2,13 @@ local levels = require("neovim-ai-agent.logger.level")
 local time = require("neovim-ai-agent.time")
 local MAX_REQUEST_DEFAULT = 5
 
---- @type table<number, neovim-ai-agent.Logger.RequestLogs>
+--- @type table<number, neovim_ai_agent.Logger.RequestLogs>
 local logger_cache = {}
 local logger_list = {}
 local max_requests_in_logger_cache = MAX_REQUEST_DEFAULT
 
---- @class neovim-ai-agent.Logger.Options
+--- @class neovim_ai_agent.Logger.Options
+--- @docs included
 --- @field level number?
 --- @field type? "print" | "void" | "file"
 --- @field path string?
@@ -66,9 +67,13 @@ FileSink.__index = FileSink
 --- @param path string
 --- @return LoggerSink
 function FileSink:new(path)
-  local fd, err = vim.uv.fs_open(path, "w", 493)
+  -- Ensure the directory is already there (*thanks Windows*)
+  vim.fn.mkdir(vim.fn.fnamemodify(path, ":h"), "p")
+
+  -- 420 decimal == 644 octal (rw-r--r--)
+  local fd, err = vim.uv.fs_open(path, "w", 420)
   if not fd then
-    error("unable to file sink", err)
+    error("unable to file sink: " .. err)
   end
 
   return setmetatable({
@@ -100,11 +105,11 @@ function PrintSink:write_line(str)
   print(str)
 end
 
---- @class neovim-ai-agent.Logger.RequestLogs
+--- @class neovim_ai_agent.Logger.RequestLogs
 --- @field last_access number
 --- @field logs string[]
 
---- @class neovim-ai-agent.Logger
+--- @class neovim_ai_agent.Logger
 --- @field level number
 --- @field sink LoggerSink
 --- @field print_on_error boolean
@@ -113,7 +118,7 @@ local Logger = {}
 Logger.__index = Logger
 
 --- @param level number?
---- @return neovim-ai-agent.Logger
+--- @return neovim_ai_agent.Logger
 function Logger:new(level)
   level = level or levels.FATAL
   return setmetatable({
@@ -124,7 +129,7 @@ function Logger:new(level)
   }, self)
 end
 
---- @return neovim-ai-agent.Logger
+--- @return neovim_ai_agent.Logger
 function Logger:clone()
   local params = {}
   for k, v in pairs(self.extra_params) do
@@ -139,26 +144,26 @@ function Logger:clone()
 end
 
 --- @param path string
---- @return neovim-ai-agent.Logger
+--- @return neovim_ai_agent.Logger
 function Logger:file_sink(path)
   self.sink = FileSink:new(path)
   return self
 end
 
---- @return neovim-ai-agent.Logger
+--- @return neovim_ai_agent.Logger
 function Logger:void_sink()
   self.sink = VoidSink:new()
   return self
 end
 
---- @return neovim-ai-agent.Logger
+--- @return neovim_ai_agent.Logger
 function Logger:print_sink()
   self.sink = PrintSink:new()
   return self
 end
 
 --- @param area string
---- @return neovim-ai-agent.Logger
+--- @return neovim_ai_agent.Logger
 function Logger:set_area(area)
   local new_logger = self:clone()
   new_logger.extra_params["Area"] = area
@@ -166,7 +171,7 @@ function Logger:set_area(area)
 end
 
 --- @param xid number
---- @return neovim-ai-agent.Logger
+--- @return neovim_ai_agent.Logger
 function Logger:set_id(xid)
   local new_logger = self:clone()
   new_logger.extra_params["id"] = xid
@@ -174,19 +179,19 @@ function Logger:set_id(xid)
 end
 
 --- @param level number
---- @return neovim-ai-agent.Logger
+--- @return neovim_ai_agent.Logger
 function Logger:set_level(level)
   self.level = level
   return self
 end
 
---- @return neovim-ai-agent.Logger
+--- @return neovim_ai_agent.Logger
 function Logger:on_error_print_message()
   self.print_on_error = true
   return self
 end
 
---- @param opts neovim-ai-agent.Logger.Options?
+--- @param opts neovim_ai_agent.Logger.Options?
 function Logger:configure(opts)
   if not opts then
     return
@@ -270,6 +275,13 @@ function Logger.logs()
     table.insert(out, request_logs.logs)
   end
   return out
+end
+
+--- @param xid number
+--- @return string[] | nil
+function Logger.logs_by_id(xid)
+  local logs = logger_cache[xid]
+  return logs and logs.logs
 end
 
 --- @param level number

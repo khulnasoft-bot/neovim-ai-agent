@@ -1,21 +1,26 @@
 local Point = require("neovim-ai-agent.geo").Point
 local nsid = vim.api.nvim_create_namespace("neovim-ai-agent.marks")
 
---- @class neovim-ai-agent.Mark
---- @field id any
+--- @class neovim_ai_agent.Mark.Text
+--- @field text string
+--- @field hlgroup string
+
+--- @class neovim_ai_agent.Mark
+--- @field id any -- whatever extmark returns
 --- @field buffer number
 --- @field nsid any
 local Mark = {}
 Mark.__index = Mark
 
---- @param range neovim-ai-agent.Range
---- @return neovim-ai-agent.Mark
+--- @param range neovim_ai_agent.Range
+--- @return neovim_ai_agent.Mark
 function Mark.mark_above_range(range)
   local buffer = range.buffer
   local start = range.start
   local line, _ = start:to_vim()
   local above = line == 0 and line or line - 1
 
+  -- luacheck: ignore
   local id = nil
   if above == line then
     id = vim.api.nvim_buf_set_extmark(buffer, nsid, above, 0, {})
@@ -32,16 +37,79 @@ function Mark.mark_above_range(range)
   }, Mark)
 end
 
+--- @param range neovim_ai_agent.Range
+--- @return neovim_ai_agent.Mark
+--- @return neovim_ai_agent.Mark
+function Mark.mark_range(range)
+  local buffer = range.buffer
+  return Mark.mark_point(buffer, range.start),
+    Mark.mark_point(buffer, range.end_)
+end
+
+--- @return boolean
 function Mark:is_valid()
-  local pos = vim.api.nvim_buf_get_extmark_by_id(self.buffer, self.nsid, self.id, {})
+  local pos =
+    vim.api.nvim_buf_get_extmark_by_id(self.buffer, self.nsid, self.id, {})
   return #pos > 0
 end
 
 --- @param buffer number
---- @param point neovim-ai-agent.Point
---- @return neovim-ai-agent.Mark
+--- @param point neovim_ai_agent.Point
+--- @return neovim_ai_agent.Mark
 function Mark.mark_point(buffer, point)
   local line, col = point:to_vim()
+  local id = vim.api.nvim_buf_set_extmark(buffer, nsid, line, col, {})
+
+  return setmetatable({
+    id = id,
+    buffer = buffer,
+    nsid = nsid,
+  }, Mark)
+end
+
+--- @param buffer number
+--- @param func neovim_ai_agent.treesitter.Function
+--- @return neovim_ai_agent.Mark
+function Mark.mark_above_func(buffer, func)
+  local start = func.function_range.start
+  local line, col = start:to_vim()
+
+  line = line - 1
+  if line < 0 then
+    col = 0
+    line = 0
+  end
+
+  local id = vim.api.nvim_buf_set_extmark(buffer, nsid, line, col, {})
+
+  return setmetatable({
+    id = id,
+    buffer = buffer,
+    nsid = nsid,
+  }, Mark)
+end
+
+---@param buffer number
+---@param range neovim_ai_agent.Range
+---@return neovim_ai_agent.Mark
+function Mark.mark_end_of_range(buffer, range)
+  local end_ = range.end_
+  local line, col = end_:to_vim()
+  local id = vim.api.nvim_buf_set_extmark(buffer, nsid, line, col + 1, {})
+
+  return setmetatable({
+    id = id,
+    buffer = buffer,
+    nsid = nsid,
+  }, Mark)
+end
+
+--- @param buffer number
+--- @param func neovim_ai_agent.treesitter.Function
+--- @return neovim_ai_agent.Mark
+function Mark.mark_func_body(buffer, func)
+  local start = func.function_range.start
+  local line, col = start:to_vim()
   local id = vim.api.nvim_buf_set_extmark(buffer, nsid, line, col, {})
 
   return setmetatable({
@@ -60,7 +128,7 @@ function Mark:set_virtual_text(lines)
   local formatted_lines = {}
   for _, line in ipairs(lines) do
     table.insert(formatted_lines, {
-      { line, "DiagnosticInfo" },
+      { line, "Comment" },
     })
   end
 
@@ -68,6 +136,14 @@ function Mark:set_virtual_text(lines)
     id = self.id,
     virt_lines = formatted_lines,
   })
+end
+
+--- @param text string
+function Mark:set_text_at_mark(text)
+  local point = Point.from_mark(self)
+  local row, col = point:to_vim()
+  local lines = vim.split(text, "\n")
+  vim.api.nvim_buf_set_text(self.buffer, row, col, row, col, lines)
 end
 
 function Mark:delete()

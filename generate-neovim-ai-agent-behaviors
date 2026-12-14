@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -e
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+echo "Generating neovim-ai-agent-behaviors-vim.md..."
+nvim --headless -l "$SCRIPT_DIR/scripts/generate-neovim-ai-agent-behaviors-vim-skill.lua" "$SCRIPT_DIR/neovim-ai-agent-behaviors-vim.md"
+
+echo "Generating neovim-ai-agent-behaviors-vim.treesitter.md..."
+nvim --headless -l "$SCRIPT_DIR/scripts/generate-neovim-ai-agent-behaviors-vim-treesitter-skill.lua" "$SCRIPT_DIR/neovim-ai-agent-behaviors-vim.treesitter.md"
+
+echo "Done!"
