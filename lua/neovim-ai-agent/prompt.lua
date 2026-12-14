@@ -288,7 +288,7 @@ end
 
 --- @type table<string, table<string, boolean>>
 local valid_transitions = {
-  ready = { requesting = true, cancelled = true },
+  ready = { requesting = true, cancelled = true, failed = true },
   requesting = { success = true, failed = true, cancelled = true },
   success = {},
   failed = {},
@@ -403,15 +403,22 @@ function Prompt:start_request(observer)
     'state is not "ready" when attempting to start a request'
   )
 
+  local obs = self:_observer(observer)
+  local provider = self.neovim_ai_agent.provider_override
+    or BaseProvider.OpenCodeProvider
+
   local ok = self:finalize()
-  l:assert(ok, "context failed to finalize")
+  if not ok then
+    l:error("context failed to finalize")
+    -- track the failed request so it shows up in history for debugging
+    self.neovim_ai_agent.tracking:track(self)
+    obs.on_complete("failed", "unable to prepare request files")
+    return
+  end
 
   --- TODO: create a prompt context class that can actually organize.
   --- do not do this during the request context refactoring, but next
   local prompt = table.concat(self.agent_context, "\n")
-  local obs = self:_observer(observer)
-  local provider = self.neovim_ai_agent.provider_override
-    or BaseProvider.OpenCodeProvider
 
   self:save_prompt(prompt)
   l:debug("start", "prompt", prompt)
