@@ -50,7 +50,8 @@ function StatusWindow.new(neovim_ai_agent, opts)
   }, StatusWindow)
 end
 
-function StatusWindow:_shutdown_status_window()
+--- Destroys the status window and throbber if they exist. Idempotent.
+function StatusWindow:_destroy_window()
   if self.throbber then
     self.throbber:stop()
   end
@@ -63,68 +64,89 @@ function StatusWindow:_shutdown_status_window()
   self.throbber = nil
 end
 
-function StatusWindow:_run_loop()
-  if self.state ~= "running" then
-    self:_shutdown_status_window()
+--- Creates the status window and starts its throbber. The throbber only
+--- renders the window contents; creation and removal are owned by sync().
+--- @return boolean
+function StatusWindow:_open_window()
+  local ok, win = pcall(Window.status_window)
+  if not ok then
+    --- TODO: There needs to be a way to display logs for "all active requests"
+    --- this is its own activity and should not be added to any work set
+    return false
+  end
+
+  local throb = Throbber.new(function(throb)
+    local current = self.win
+    if current == nil or not Window.valid(current) then
+      return
+    end
+    if not Window.is_active_window(current) then
+      return
+    end
+
+    local count = self.neovim_ai_agent.tracking:active_count()
+
+    --- @type string[]
+    local lines = {
+      throb .. " requests(" .. tostring(count) .. ") " .. throb,
+    }
+
+    for _, c in ipairs(self.neovim_ai_agent.tracking:active()) do
+      if c.state == "requesting" then
+        table.insert(lines, c.operation)
+      end
+    end
+
+    Window.resize(current, #lines[1], #lines)
+    vim.api.nvim_buf_set_lines(current.buf_id, 0, -1, false, lines)
+  end, self.opts.throbber_opts)
+
+  self.win = win
+  self.throbber = throb
+
+  throb:start()
+  return true
+end
+
+--- Reconciles the status window with the requests currently in flight.
+--- This is the single owner of status window creation and removal; it is
+--- called synchronously on request lifecycle events and on a timer as a
+--- safety net for windows closed outside of this class.
+function StatusWindow:sync()
+  if self.state ~= "running" or not self.opts.enable then
+    self:_destroy_window()
     return
   end
-  vim.defer_fn(function()
-    self:_run_loop()
-  end, self.opts.in_flight_interval)
 
   Window.refresh_active_windows()
+
   local current_win = self.win
   if current_win ~= nil and not Window.is_active_window(current_win) then
-    self:_shutdown_status_window()
+    self:_destroy_window()
+    current_win = nil
   end
 
-  local active_window = Window.has_active_status_window()
-  local active_other_window = Window.has_active_windows()
-  local active_requests = self.neovim_ai_agent.tracking:active_count()
-  if
-    active_window == false and active_other_window
-    or active_window and active_requests > 0
-    or active_window == false and active_requests == 0
-  then
+  if self.neovim_ai_agent.tracking:active_count() == 0 then
+    self:_destroy_window()
     return
   end
 
   if current_win == nil then
-    local ok, win = pcall(Window.status_window)
-    if not ok then
-      --- TODO: There needs to be a way to display logs for "all active requests"
-      --- this is its own activity and should not be added to any work set
-      return
-    end
-
-    local throb = Throbber.new(function(throb)
-      local count = self.neovim_ai_agent.tracking:active_count()
-      local win_valid = Window.valid(win)
-
-      if count == 0 or not win_valid then
-        return self:_shutdown_status_window()
-      end
-
-      --- @type string[]
-      local lines = {
-        throb .. " requests(" .. tostring(count) .. ") " .. throb,
-      }
-
-      for _, c in ipairs(self.neovim_ai_agent.tracking:active()) do
-        if c.state == "requesting" then
-          table.insert(lines, c.operation)
-        end
-      end
-
-      Window.resize(win, #lines[1], #lines)
-      vim.api.nvim_buf_set_lines(win.buf_id, 0, -1, false, lines)
-    end, self.opts.throbber_opts)
-
-    self.win = win
-    self.throbber = throb
-
-    throb:start()
+    self:_open_window()
   end
+end
+
+function StatusWindow:_run_loop()
+  if self.state ~= "running" then
+    self:_destroy_window()
+    return
+  end
+
+  self:sync()
+
+  vim.defer_fn(function()
+    self:_run_loop()
+  end, self.opts.in_flight_interval)
 end
 
 function StatusWindow:start()
@@ -143,14 +165,8 @@ function StatusWindow:start()
 end
 
 function StatusWindow:stop()
-  if not self.opts.enable then
-    return
-  end
-  assert(
-    self.state == "running",
-    "you cannot stop a running status window if its not running"
-  )
   self.state = "init"
+  self:_destroy_window()
 end
 
 return StatusWindow

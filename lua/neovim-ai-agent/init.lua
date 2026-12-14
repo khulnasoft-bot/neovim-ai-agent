@@ -373,6 +373,12 @@ end
 function neovim_ai_agent.setup(opts)
   opts = opts or {}
 
+  local previous_status_window = neovim_ai_agent_state
+    and neovim_ai_agent_state.status_window
+  if previous_status_window then
+    previous_status_window:stop()
+  end
+
   neovim_ai_agent_state = State.new(opts)
 
   local crules = neovim_ai_agent_state.completion.custom_rules
@@ -427,6 +433,7 @@ function neovim_ai_agent.setup(opts)
 
   local sw = StatusWindow.new(neovim_ai_agent_state, opts.in_flight_options)
   sw:start()
+  neovim_ai_agent_state.status_window = sw
 end
 
 --- @param md string

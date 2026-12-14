@@ -30,11 +30,12 @@ M.created_files = {}
 
 --- @class neovim_ai_agent.test.Provider : neovim_ai_agent.Providers.BaseProvider
 --- @field request neovim_ai_agent.test.ProviderRequest?
+--- @field requests neovim_ai_agent.test.ProviderRequest[]
 local TestProvider = {}
 TestProvider.__index = TestProvider
 
 function TestProvider.new()
-  return setmetatable({}, TestProvider)
+  return setmetatable({ requests = {} }, TestProvider)
 end
 
 --- @param query string
@@ -47,26 +48,49 @@ function TestProvider:make_request(query, prompt, observer)
   observer = observer or DevNullObserver
   observer.on_start()
 
-  self.request = {
+  local request = {
     query = query,
     prompt = prompt,
     observer = observer,
     logger = logger,
   }
+  table.insert(self.requests, request)
+  self.request = request
+end
+
+--- @param request neovim_ai_agent.test.ProviderRequest
+--- @param status neovim_ai_agent.Prompt.EndingState
+--- @param result string
+function TestProvider:_resolve(request, status, result)
+  for i, r in ipairs(self.requests) do
+    if r == request then
+      table.remove(self.requests, i)
+      break
+    end
+  end
+  if self.request == request then
+    self.request = self.requests[#self.requests]
+  end
+
+  if request.prompt:is_cancelled() then
+    request.observer.on_complete("cancelled", result)
+  else
+    request.observer.on_complete(status, result)
+  end
 end
 
 --- @param status neovim_ai_agent.Prompt.EndingState
 --- @param result string
 function TestProvider:resolve(status, result)
   assert(self.request, "you cannot call resolve until make_request is called")
+  self:_resolve(self.request, status, result)
+end
 
-  if self.request.prompt:is_cancelled() then
-    self.request.observer.on_complete("cancelled", result)
-  else
-    self.request.observer.on_complete(status, result)
-  end
-
-  self.request = nil
+--- @param request neovim_ai_agent.test.ProviderRequest
+--- @param status neovim_ai_agent.Prompt.EndingState
+--- @param result string
+function TestProvider:resolve_request(request, status, result)
+  self:_resolve(request, status, result)
 end
 
 --- @param line string

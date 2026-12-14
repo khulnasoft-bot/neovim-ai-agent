@@ -81,6 +81,18 @@ Prompt.__previous_contexts = {}
 --- @type table<number, neovim_ai_agent.Prompt>
 Prompt.__context_by_id = {}
 
+--- Reconciles the in-flight status window with the current request state.
+--- Called synchronously on every request lifecycle transition so window
+--- creation and removal never depend on polling timing.
+--- @param context neovim_ai_agent.Prompt
+local function sync_status_window(context)
+  local state = context.neovim_ai_agent
+  local status_window = state and state.status_window
+  if status_window then
+    status_window:sync()
+  end
+end
+
 --- @param context  neovim_ai_agent.Prompt
 --- @param neovim_ai_agent neovim_ai_agent.State
 local function set_defaults(context, neovim_ai_agent)
@@ -240,6 +252,7 @@ function Prompt:_observer(obs)
     on_start = function()
       self.state = "requesting"
       self.neovim_ai_agent.tracking:track(self)
+      sync_status_window(self)
 
       if obs then
         obs.on_start()
@@ -247,6 +260,7 @@ function Prompt:_observer(obs)
     end,
     on_complete = function(status, res)
       self.state = status
+      sync_status_window(self)
       if obs then
         obs.on_complete(status, res)
       end
@@ -325,6 +339,7 @@ function Prompt:cancel()
   end
 
   self.state = "cancelled"
+  sync_status_window(self)
   local proc = self._proc
   ---@diagnostic disable-next-line: undefined-field
   if proc and proc.pid then
@@ -381,6 +396,8 @@ function Prompt:stop()
   for _, cb in ipairs(self.clean_ups) do
     cb()
   end
+
+  sync_status_window(self)
 end
 
 --- @param clean_up fun(): nil
