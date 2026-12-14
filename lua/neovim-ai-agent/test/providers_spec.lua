@@ -7,8 +7,11 @@ describe("providers", function()
   describe("OpenCodeProvider", function()
     it("builds correct command with model", function()
       local request = { model = "anthropic/claude-sonnet-4-5" }
-      local cmd =
-        Providers.OpenCodeProvider._build_command(nil, "test query", request)
+      local cmd = Providers.OpenCodeProvider._build_command(
+        Providers.OpenCodeProvider,
+        "test query",
+        request
+      )
       eq({
         "opencode",
         "run",
@@ -16,6 +19,8 @@ describe("providers", function()
         "build",
         "-m",
         "anthropic/claude-sonnet-4-5",
+        "--format",
+        "json",
         "test query",
       }, cmd)
     end)
@@ -31,13 +36,18 @@ describe("providers", function()
   describe("ClaudeCodeProvider", function()
     it("builds correct command with model", function()
       local request = { model = "anthropic/claude-sonnet-4-5" }
-      local cmd =
-        Providers.ClaudeCodeProvider._build_command(nil, "test query", request)
+      local cmd = Providers.ClaudeCodeProvider._build_command(
+        Providers.ClaudeCodeProvider,
+        "test query",
+        request
+      )
       eq({
         "claude",
         "--model",
         "anthropic/claude-sonnet-4-5",
         "--print",
+        "--output-format",
+        "json",
         "test query",
       }, cmd)
     end)
@@ -185,7 +195,9 @@ describe("providers", function()
       eq("static", Providers.ClaudeCodeProvider:_capabilities().model_listing)
       eq("dynamic", Providers.CursorAgentProvider:_capabilities().model_listing)
       eq("none", Providers.GeminiCLIProvider:_capabilities().model_listing)
-      eq(false, Providers.OpenCodeProvider:_capabilities().sessions)
+      eq(true, Providers.OpenCodeProvider:_capabilities().sessions)
+      eq(true, Providers.ClaudeCodeProvider:_capabilities().sessions)
+      eq(false, Providers.GeminiCLIProvider:_capabilities().sessions)
       eq(
         "claude-sonnet-4-5",
         Providers.ClaudeCodeProvider:_capabilities().default_model

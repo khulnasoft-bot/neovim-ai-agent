@@ -135,6 +135,7 @@ See search for more details
 | `vibe` | `fun(opts?: neovim_ai_agent.ops.Opts): neovim_ai_agent.TraceID \| nil` | - |
 | `open` | `fun(): nil` | - |
 | `retry` | `fun(request: neovim_ai_agent.Prompt): nil` | - |
+| `followup` | `fun(request: neovim_ai_agent.Prompt, opts?: neovim_ai_agent.ops.Opts): neovim_ai_agent.TraceID \| nil` | - |
 | `visual` | `fun(opts: neovim_ai_agent.ops.Opts): neovim_ai_agent.TraceID` | - |
 | `view_logs` | `fun(): nil` | - |
 | `stop_all_requests` | `fun(): nil` | - |
@@ -166,6 +167,7 @@ cancelled entries can be retried or deleted instead.
 | `Enter` | Open the selected result (quickfix for search/vibe, window for tutorial) |
 | `d` | Delete the selected request from history and persisted state |
 | `r` | Retry the selected request with its stored prompt |
+| `f` | Follow up on the selected request's provider session (search/vibe only) |
 | `o` | Cycle the operation filter (all/search/vibe/visual/tutorial) |
 | `e` | Cycle the state filter (all/success/failed/cancelled) |
 | `q` | Close the window |
@@ -174,6 +176,15 @@ cancelled entries can be retried or deleted instead.
 Re-runs a previous request's operation using only its stored prompt text
 and the current provider configuration. Runtime state from the old request
 is never reused. `visual` requests cannot be retried.
+
+#### followup
+Continues the provider session of a completed `search`/`vibe` request when
+the provider supports sessions (currently OpenCode and Claude Code). The
+new request reuses the original provider and session id, so the provider
+sees the follow-up as part of the same conversation. Providers without
+session support continue to work one-shot; `followup` returns `nil` for
+them or when the request has no session id. Session ids are stored as
+request metadata and redacted from logs.
 
 #### visual
 takes your current selection and sends that along with the prompt provided and replaces

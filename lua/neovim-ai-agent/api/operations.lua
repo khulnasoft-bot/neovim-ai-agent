@@ -3,6 +3,7 @@ local Window = require("neovim-ai-agent.window")
 local Prompt = require("neovim-ai-agent.prompt")
 local Agents = require("neovim-ai-agent.extensions.agents")
 local Extensions = require("neovim-ai-agent.extensions")
+local Providers = require("neovim-ai-agent.providers")
 local Shared = require("neovim-ai-agent.api.shared")
 
 --- @param opts neovim_ai_agent.ops.Opts?
@@ -113,6 +114,72 @@ function M.visual(opts)
     ops.over_range(context, opts)
   else
     capture_prompt(ops.over_range, "Visual", context, opts)
+  end
+  return context.xid
+end
+
+--- Continues the provider session of a completed search/vibe request. The
+--- new request reuses the original provider and session id; providers
+--- without session support are rejected. Returns nil when the request has
+--- no session to continue.
+--- @param request neovim_ai_agent.Prompt
+--- @param opts? neovim_ai_agent.ops.Opts
+--- @return neovim_ai_agent.TraceID | nil
+function M.followup(request, opts)
+  opts = process_opts(opts)
+  local operation = request.operation
+  assert(
+    operation == "search" or operation == "vibe",
+    "follow-up is only supported for search and vibe requests"
+  )
+  assert(
+    request.state ~= "requesting" and request.state ~= "ready",
+    "cannot follow up a request that is still running"
+  )
+
+  local state = Shared.get()
+  local name = request.provider_name
+  local provider = (name and Providers[name])
+    or state.provider_override
+    or Providers.OpenCodeProvider
+
+  local caps = provider._capabilities and provider:_capabilities()
+    or { sessions = false }
+  if not caps.sessions then
+    vim.notify(
+      "neovim-ai-agent: provider does not support sessions",
+      vim.log.levels.WARN
+    )
+    return nil
+  end
+  if not request.session_id then
+    vim.notify(
+      "neovim-ai-agent: request has no provider session to continue",
+      vim.log.levels.WARN
+    )
+    return nil
+  end
+
+  local context = operation == "search" and Prompt.search(state)
+    or Prompt.vibe(state)
+  context.session_id = request.session_id
+  context.resume_session = true
+  context.provider_override = provider
+
+  if opts.additional_prompt then
+    context.user_prompt = opts.additional_prompt
+    if operation == "search" then
+      ops.search(context, opts)
+    else
+      ops.vibe(context, opts)
+    end
+  else
+    capture_prompt(
+      operation == "search" and ops.search or ops.vibe,
+      "Follow-up",
+      context,
+      opts
+    )
   end
   return context.xid
 end

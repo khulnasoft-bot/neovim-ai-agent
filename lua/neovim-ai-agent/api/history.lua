@@ -23,7 +23,8 @@ local function cycle_filter(filter, values)
 end
 
 --- History browser. Lists terminal-state requests newest first and supports
---- filtering by operation (o) and state (e), deleting (d), and retrying (r).
+--- filtering by operation (o) and state (e), deleting (d), retrying (r),
+--- and following up on provider sessions (f).
 function M.open()
   local state = Shared.get()
   local filter = { operation = "all", state = "all" }
@@ -92,6 +93,21 @@ function M.open()
       end
       Window.clear_active_popups()
       Operations.retry(r)
+    end,
+    f = function(ctx)
+      local r = ctx.idx and current.requests[ctx.idx]
+      if not r or r.state == "requesting" or r.state == "ready" then
+        return
+      end
+      if r.operation ~= "search" and r.operation ~= "vibe" then
+        vim.notify(
+          "neovim-ai-agent: follow-up is only supported for search and vibe",
+          vim.log.levels.WARN
+        )
+        return
+      end
+      Window.clear_active_popups()
+      Operations.followup(r, {})
     end,
     o = function(ctx)
       filter.operation = cycle_filter(filter.operation, OP_FILTERS)
