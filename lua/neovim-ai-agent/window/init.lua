@@ -682,9 +682,6 @@ end
 
 --- @param win neovim_ai_agent.window.Window
 function M.close(win)
-  if not M.valid(win) then
-    return
-  end
   window_close(win)
   for i, active_win in ipairs(M.active_windows) do
     if active_win.win_id == win.win_id then

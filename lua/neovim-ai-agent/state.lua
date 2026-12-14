@@ -33,6 +33,7 @@ end
 --- @field provider_extra_args string[]
 --- @field rules neovim_ai_agent.Agents.Rules
 --- @field tracking neovim_ai_agent.State.Tracking
+--- @field status_window neovim_ai_agent.StatusWindow?
 --- @field __tmp_dir string | nil
 local State = {}
 State.__index = State
