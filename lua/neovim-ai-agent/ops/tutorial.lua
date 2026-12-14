@@ -9,17 +9,23 @@ local make_observer = CleanUp.make_observer
 ---@return neovim_ai_agent.Prompt.Data.Tutorial
 local function open_tutorial(context, response)
   local content = vim.split(response, "\n")
-  local win = Window.create_split(content)
 
   --- @type neovim_ai_agent.Prompt.Data.Tutorial
   local data = {
     type = "tutorial",
-    buffer = win.buffer,
-    window = win.win,
+    buffer = 0,
+    window = 0,
     xid = context.xid,
     tutorial = content,
   }
   context.data = data
+
+  -- the split is a result window: defer it while interactive popups are open
+  Window.queue_action(function()
+    local win = Window.create_split(content)
+    data.buffer = win.buffer
+    data.window = win.win
+  end)
   return data
 end
 
