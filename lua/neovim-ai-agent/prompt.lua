@@ -6,6 +6,7 @@ local copy = utils.copy
 local get_id = require("neovim-ai-agent.id")
 local Range = require("neovim-ai-agent.geo").Range
 local Time = require("neovim-ai-agent.time")
+local QFix = require("neovim-ai-agent.ops.qfix")
 
 --- you can only set those marks after the visual selection is removed
 local function set_selection_marks()
@@ -66,6 +67,7 @@ local filetype_map = {
 --- @field agent_context string[]
 --- @field tmp_file string
 --- @field marks table<string, neovim_ai_agent.Mark>
+--- @field qfix_marks table<number, neovim_ai_agent.Mark>?
 --- @field logger neovim_ai_agent.Logger
 --- @field xid number
 --- @field clean_ups (fun(): nil)[]
@@ -111,6 +113,7 @@ local function set_defaults(context, neovim_ai_agent)
   context.xid = xid
   context.full_path = full_path
   context.marks = {}
+  context.qfix_marks = {}
   context.started_at = Time.now()
 end
 
@@ -138,6 +141,7 @@ function Prompt.deserialize(neovim_ai_agent, data)
     xid = xid,
     clean_ups = {},
     marks = {},
+    qfix_marks = {},
     logger = Logger:set_id(xid),
   }, Prompt)
   assert(prompt:valid(), "prompt is not valid from data")
@@ -633,6 +637,12 @@ function Prompt:clear_marks()
   for _, mark in pairs(self.marks) do
     mark:delete()
   end
+end
+
+--- Quickfix marks are kept after a successful request so reopened results
+--- keep tracking edits; they are released when the request leaves history.
+function Prompt:clear_qfix_marks()
+  QFix.clear(self)
 end
 
 return Prompt

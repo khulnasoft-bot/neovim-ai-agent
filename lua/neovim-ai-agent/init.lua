@@ -13,6 +13,7 @@ local State = require("neovim-ai-agent.state")
 local Extensions = require("neovim-ai-agent.extensions")
 local Agents = require("neovim-ai-agent.extensions.agents")
 local Providers = require("neovim-ai-agent.providers")
+local QFix = require("neovim-ai-agent.ops.qfix")
 
 ---@param path_or_rule string | neovim_ai_agent.Agents.Rule
 ---@return neovim_ai_agent.Agents.Rule | string
@@ -345,7 +346,7 @@ end
 
 --- @param request neovim_ai_agent.Prompt
 function neovim_ai_agent.open_qfix_for_request(request)
-  local items = request:qfix_data()
+  local items = QFix.to_qflist(request)
   if #items == 0 then
     print("there are no quickfix items to show")
     return
@@ -377,10 +378,14 @@ end
 function neovim_ai_agent.setup(opts)
   opts = opts or {}
 
-  local previous_status_window = neovim_ai_agent_state
-    and neovim_ai_agent_state.status_window
-  if previous_status_window then
-    previous_status_window:stop()
+  local previous_state = neovim_ai_agent_state
+  if previous_state then
+    if previous_state.status_window then
+      previous_state.status_window:stop()
+    end
+    for _, entry in ipairs(previous_state.tracking.history) do
+      entry:clear_qfix_marks()
+    end
   end
 
   neovim_ai_agent_state = State.new(opts)

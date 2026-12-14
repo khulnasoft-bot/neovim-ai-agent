@@ -70,6 +70,7 @@ function Tracking:clear_history()
       table.insert(keep, entry)
     else
       self.id_to_request[entry.xid] = nil
+      entry:clear_qfix_marks()
     end
   end
   self.history = keep
