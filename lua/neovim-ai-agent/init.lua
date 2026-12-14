@@ -137,6 +137,9 @@ local Config = require("neovim-ai-agent.api.config")
 --- be killed (OpenCode) and any result will be discared
 --- @field clear_previous_requests fun(): nil
 --- clears all previous search and visual operations
+--- @field followup fun(request: neovim_ai_agent.Prompt, opts?: neovim_ai_agent.ops.Opts): neovim_ai_agent.TraceID | nil
+--- continues the provider session of a completed search/vibe request when
+--- the provider supports sessions; returns nil otherwise
 --- @field Extensions neovim_ai_agent.Extensions
 --- check out Worker for cool abstraction on search and vibe
 local neovim_ai_agent = {
@@ -161,6 +164,10 @@ end
 
 function neovim_ai_agent.retry(request)
   Operations.retry(request)
+end
+
+function neovim_ai_agent.followup(request, opts)
+  return Operations.followup(request, opts)
 end
 
 function neovim_ai_agent.open()
