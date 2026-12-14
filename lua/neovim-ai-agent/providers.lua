@@ -35,6 +35,8 @@ end
 --- @field _build_command fun(self, query: string, context: neovim_ai_agent.Prompt): string[]
 --- @field _get_provider_name fun(self: neovim_ai_agent.Providers.BaseProvider): string
 --- @field _get_default_model fun(): string
+--- @field _session_args fun(self, context: neovim_ai_agent.Prompt): string[] | nil
+--- @field _extract_session_id fun(self, line: string): string | nil
 --- @field capabilities neovim_ai_agent.Providers.Capabilities?
 local BaseProvider = {}
 
@@ -58,6 +60,35 @@ end
 --- @param callback fun(models: string[]|nil, err: string|nil): nil
 function BaseProvider.fetch_models(callback)
   callback(nil, "This provider does not support listing models")
+end
+
+--- Arguments that continue context.session_id. Providers with
+--- capabilities.sessions override this; nil means one-shot only.
+--- @param context neovim_ai_agent.Prompt
+--- @return string[] | nil
+function BaseProvider._session_args()
+  return nil
+end
+
+--- Extracts a provider session id from one line of machine-readable
+--- provider output. Called for every stdout line while a request runs.
+--- @param line string
+--- @return string | nil
+function BaseProvider._extract_session_id()
+  return nil
+end
+
+--- Replaces occurrences of the session id with a redaction marker so
+--- session data never lands in logs.
+--- @param text string
+--- @param context neovim_ai_agent.Prompt
+--- @return string
+local function redact_session(text, context)
+  local sid = context.session_id
+  if not sid or sid == "" then
+    return text
+  end
+  return (text:gsub(sid:gsub("(%W)", "%%%1"), "<redacted-session>"))
 end
 
 --- @param context neovim_ai_agent.Prompt
@@ -109,9 +140,11 @@ end
 --- @param context neovim_ai_agent.Prompt
 --- @param observer neovim_ai_agent.Providers.Observer
 function BaseProvider:make_request(query, context, observer)
+  local provider_name = self:_get_provider_name()
+  context.provider_name = provider_name
+
   observer.on_start()
 
-  local provider_name = self:_get_provider_name()
   local logger = context.logger:set_area(provider_name)
   logger:debug("make_request", "tmp_file", context.tmp_file)
 
@@ -145,10 +178,21 @@ function BaseProvider:make_request(query, context, observer)
     return
   end
 
-  logger:debug("make_request", "command", command)
+  local sessions = self:_capabilities().sessions == true
 
   --- @type string[]
   local stderr_tail = {}
+
+  local log_command = command
+  if context.session_id then
+    log_command = vim.deepcopy(command)
+    for i, arg in ipairs(log_command) do
+      if arg == context.session_id then
+        log_command[i] = "<redacted-session>"
+      end
+    end
+  end
+  logger:debug("make_request", "command", log_command)
 
   local proc = vim.system(
     command,
@@ -158,7 +202,7 @@ function BaseProvider:make_request(query, context, observer)
           and context.neovim_ai_agent.provider_timeout
         or nil,
       stdout = vim.schedule_wrap(function(err, data)
-        logger:debug("stdout", "data", data)
+        logger:debug("stdout", "data", redact_session(data or "", context))
         if context:is_cancelled() then
           once_complete("cancelled", "")
           return
@@ -167,11 +211,14 @@ function BaseProvider:make_request(query, context, observer)
           logger:debug("stdout#error", "err", err)
         end
         if not err and data then
+          if sessions and not context.session_id then
+            context.session_id = self:_extract_session_id(data)
+          end
           observer.on_stdout(data)
         end
       end),
       stderr = vim.schedule_wrap(function(err, data)
-        logger:debug("stderr", "data", data)
+        logger:debug("stderr", "data", redact_session(data or "", context))
         if context:is_cancelled() then
           once_complete("cancelled", "")
           return
@@ -200,13 +247,22 @@ function BaseProvider:make_request(query, context, observer)
           provider_name,
           tostring(obj.code),
           tostring(obj.signal),
-          table.concat(stderr_tail, "")
+          redact_session(table.concat(stderr_tail, ""), context)
         )
         once_complete("failed", str)
+        local log_obj = obj
+        if context.session_id then
+          log_obj = vim.deepcopy(obj)
+          for _, key in ipairs({ "stdout", "stderr" }) do
+            if type(log_obj[key]) == "string" then
+              log_obj[key] = redact_session(log_obj[key], context)
+            end
+          end
+        end
         logger:fatal(
           provider_name .. " make_query failed: " .. str,
           "obj from results",
-          obj
+          log_obj
         )
       else
         vim.schedule(function()
@@ -231,21 +287,46 @@ end
 local OpenCodeProvider = setmetatable({}, { __index = BaseProvider })
 OpenCodeProvider.capabilities = {
   model_listing = "dynamic",
+  sessions = true,
 }
 
 --- @param query string
 --- @param context neovim_ai_agent.Prompt
 --- @return string[]
-function OpenCodeProvider._build_command(_, query, context)
-  return {
+function OpenCodeProvider._build_command(self, query, context)
+  local command = {
     "opencode",
     "run",
     "--agent",
     "build",
     "-m",
     context.model,
-    query,
+    -- machine-readable output carries the session id (sessionID) so
+    -- follow-up requests can continue the same session
+    "--format",
+    "json",
   }
+  local session_args = self:_session_args(context)
+  if session_args then
+    vim.list_extend(command, session_args)
+  end
+  table.insert(command, query)
+  return command
+end
+
+--- @param context neovim_ai_agent.Prompt
+--- @return string[] | nil
+function OpenCodeProvider._session_args(_, context)
+  if context.resume_session and context.session_id then
+    return { "--session", context.session_id }
+  end
+  return nil
+end
+
+--- @param line string
+--- @return string | nil
+function OpenCodeProvider._extract_session_id(_, line)
+  return line:match('"sessionID"%s*:%s*"([^"]+)"')
 end
 
 --- @return string
@@ -275,6 +356,7 @@ end
 local ClaudeCodeProvider = setmetatable({}, { __index = BaseProvider })
 ClaudeCodeProvider.capabilities = {
   model_listing = "static",
+  sessions = true,
   trust_policy = "opt_in_flags",
   dangerous_flags = { "--dangerously-skip-permissions" },
 }
@@ -282,16 +364,40 @@ ClaudeCodeProvider.capabilities = {
 --- @param query string
 --- @param context neovim_ai_agent.Prompt
 --- @return string[]
-function ClaudeCodeProvider._build_command(_, query, context)
+function ClaudeCodeProvider._build_command(self, query, context)
   -- dangerous flags such as "--dangerously-skip-permissions" are opt-in:
   -- pass them through provider_extra_args
-  return {
+  local command = {
     "claude",
     "--model",
     context.model,
     "--print",
-    query,
+    -- json output carries the session id so follow-up requests can
+    -- continue the same session via --resume
+    "--output-format",
+    "json",
   }
+  local session_args = self:_session_args(context)
+  if session_args then
+    vim.list_extend(command, session_args)
+  end
+  table.insert(command, query)
+  return command
+end
+
+--- @param context neovim_ai_agent.Prompt
+--- @return string[] | nil
+function ClaudeCodeProvider._session_args(_, context)
+  if context.resume_session and context.session_id then
+    return { "--resume", context.session_id }
+  end
+  return nil
+end
+
+--- @param line string
+--- @return string | nil
+function ClaudeCodeProvider._extract_session_id(_, line)
+  return line:match('"session_id"%s*:%s*"([^"]+)"')
 end
 
 --- @return string

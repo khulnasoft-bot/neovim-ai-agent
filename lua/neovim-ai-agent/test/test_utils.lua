@@ -38,6 +38,13 @@ function TestProvider.new()
   return setmetatable({ requests = {} }, TestProvider)
 end
 
+--- @return neovim_ai_agent.Providers.Capabilities
+function TestProvider:_capabilities()
+  return {
+    sessions = self.supports_sessions == true,
+  }
+end
+
 --- @param query string
 ---@param prompt neovim_ai_agent.Prompt
 ---@param observer neovim_ai_agent.Providers.Observer?
@@ -75,6 +82,10 @@ function TestProvider:_resolve(request, status, result)
   if request.prompt:is_cancelled() then
     request.observer.on_complete("cancelled", result)
   else
+    -- simulate a provider emitting a session id on successful completion
+    if status == "success" and self.session_id then
+      request.prompt.session_id = self.session_id
+    end
     request.observer.on_complete(status, result)
   end
 end

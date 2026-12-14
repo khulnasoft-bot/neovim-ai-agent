@@ -36,6 +36,7 @@ local filetype_map = {
 --- @field operation neovim_ai_agent.Prompt.Operation?
 --- @field started_at number?
 --- @field provider string?
+--- @field session_id string?
 --- @class neovim_ai_agent.Prompt.Data.Search
 --- @field type "search"
 --- @field qfix_items neovim_ai_agent.Search.Result[]
@@ -76,6 +77,15 @@ local filetype_map = {
 --- @field xid number
 --- @field clean_ups (fun(): nil)[]
 --- @field neovim_ai_agent neovim_ai_agent.State
+--- @field session_id string?
+--- provider session this request belongs to; captured from provider output
+--- and used by follow-up requests to continue the same session
+--- @field resume_session boolean?
+--- when true the provider is asked to continue session_id instead of
+--- starting a new session
+--- @field provider_name string?
+--- @field provider_override neovim_ai_agent.Providers.BaseProvider?
+--- per-request provider, used by follow-ups to keep the original provider
 ---@diagnostic disable-next-line: undefined-doc-name
 --- @field _proc vim.SystemObj?
 local Prompt = {}
@@ -152,6 +162,8 @@ function Prompt.deserialize(neovim_ai_agent, data)
     marks = {},
     qfix_marks = {},
     logger = Logger:set_id(xid),
+    session_id = type(data.session_id) == "string" and data.session_id or nil,
+    provider_name = type(data.provider) == "string" and data.provider or nil,
   }, Prompt)
   assert(prompt:valid(), "prompt is not valid from data")
   return prompt
@@ -165,12 +177,16 @@ function Prompt:serialize()
       or self.state == "cancelled",
     "you can only serialize completed prompts"
   )
-  local provider = self.neovim_ai_agent.provider_override
+  local provider = self.provider_override
+    or self.neovim_ai_agent.provider_override
     or BaseProvider.OpenCodeProvider
-  local provider_name = nil
-  if provider and provider._get_provider_name then
-    provider_name = provider:_get_provider_name()
-  end
+  local provider_name = self.provider_name
+    or (
+      provider
+        and provider._get_provider_name
+        and provider:_get_provider_name()
+      or nil
+    )
   return {
     data = self.data,
     user_prompt = self.user_prompt,
@@ -178,6 +194,7 @@ function Prompt:serialize()
     operation = self.operation,
     started_at = self.started_at,
     provider = provider_name,
+    session_id = self.session_id,
   }
 end
 
@@ -404,8 +421,12 @@ function Prompt:start_request(observer)
   )
 
   local obs = self:_observer(observer)
-  local provider = self.neovim_ai_agent.provider_override
+  local provider = self.provider_override
+    or self.neovim_ai_agent.provider_override
     or BaseProvider.OpenCodeProvider
+  if provider and provider._get_provider_name then
+    self.provider_name = provider:_get_provider_name()
+  end
 
   local ok = self:finalize()
   if not ok then
