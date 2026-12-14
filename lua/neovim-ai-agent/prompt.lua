@@ -250,11 +250,43 @@ function Prompt.search(neovim_ai_agent)
   return context
 end
 
+--- @type table<string, table<string, boolean>>
+local valid_transitions = {
+  ready = { requesting = true, cancelled = true },
+  requesting = { success = true, failed = true, cancelled = true },
+  success = {},
+  failed = {},
+  cancelled = {},
+}
+
+--- Validates and applies a request state transition. Invalid transitions
+--- (duplicates, completions after cancel, etc.) are rejected and logged.
+--- @param state neovim_ai_agent.Prompt.State
+--- @return boolean
+function Prompt:_transition(state)
+  local from = self.state
+  local allowed = valid_transitions[from]
+  if not (allowed and allowed[state]) then
+    self.logger:warn(
+      "invalid request state transition",
+      "from",
+      from,
+      "to",
+      state
+    )
+    return false
+  end
+  self.state = state
+  return true
+end
+
 --- @param obs neovim_ai_agent.Providers.Observer | nil
 function Prompt:_observer(obs)
   return {
     on_start = function()
-      self.state = "requesting"
+      if not self:_transition("requesting") then
+        return
+      end
       self.neovim_ai_agent.tracking:track(self)
       sync_status_window(self)
 
@@ -263,24 +295,35 @@ function Prompt:_observer(obs)
       end
     end,
     on_complete = function(status, res)
-      self.state = status
-      sync_status_window(self)
-      if obs then
-        local ok, err = pcall(obs.on_complete, status, res)
-        if not ok then
-          self.logger:error(
-            "observer on_complete callback failed",
-            "operation",
-            self.operation,
-            "status",
-            status,
-            "error",
-            err
-          )
-          if self.state == "success" then
-            self.state = "failed"
+      if self:_transition(status) then
+        sync_status_window(self)
+        if obs then
+          local ok, err = pcall(obs.on_complete, status, res)
+          if not ok then
+            self.logger:error(
+              "observer on_complete callback failed",
+              "operation",
+              self.operation,
+              "status",
+              status,
+              "error",
+              err
+            )
+            if self.state == "success" then
+              -- an internal callback failure means the request failed even
+              -- though the provider reported success
+              self.state = "failed"
+            end
           end
         end
+      else
+        self.logger:debug(
+          "ignoring completion for request in terminal state",
+          "state",
+          self.state,
+          "status",
+          status
+        )
       end
       vim.schedule(function()
         self:_terminate()
@@ -359,7 +402,9 @@ function Prompt:cancel()
     return
   end
 
-  self.state = "cancelled"
+  if not self:_transition("cancelled") then
+    return
+  end
   sync_status_window(self)
   local proc = self._proc
   ---@diagnostic disable-next-line: undefined-field
