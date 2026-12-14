@@ -40,7 +40,7 @@ local function tutorial(context, opts)
   context:add_references(refs)
   context:add_prompt_content(prompt)
 
-  context:start_request(make_observer(context, function(status, response)
+  context:start_request(make_observer(function(status, response)
     if status == "cancelled" then
       logger:debug("cancelled")
     elseif status == "failed" then
@@ -51,7 +51,6 @@ local function tutorial(context, opts)
       )
     elseif status == "success" then
       open_tutorial(context, response)
-      context.neovim_ai_agent:sync()
     end
   end))
 end

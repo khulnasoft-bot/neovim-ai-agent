@@ -54,7 +54,7 @@ local function over_range(context, opts)
 
   top_status:start()
   bottom_status:start()
-  context:start_request(make_observer(context, {
+  context:start_request(make_observer({
     on_complete = function(status, response)
       if status == "cancelled" then
         logger:debug("request cancelled for visual selection, removing marks")
@@ -89,7 +89,6 @@ local function over_range(context, opts)
         table.insert(lines, 1, "")
 
         new_range:replace_text(lines)
-        context.neovim_ai_agent:sync()
       end
     end,
     on_stdout = function(line)
