@@ -89,6 +89,36 @@ function Tracking:clear_history()
   self.history = keep
 end
 
+--- @param operation neovim_ai_agent.Prompt.Operation?
+--- @param state neovim_ai_agent.Prompt.State?
+--- @return neovim_ai_agent.Prompt[]
+function Tracking:filter(operation, state)
+  local out = {}
+  for _, r in ipairs(self.history) do
+    if
+      (not operation or r.operation == operation)
+      and (not state or r.state == state)
+    then
+      table.insert(out, r)
+    end
+  end
+  return out
+end
+
+--- Removes a request from memory, releases its marks, and leaves
+--- persistence to the caller via state:sync().
+--- @param request neovim_ai_agent.Prompt
+function Tracking:delete(request)
+  for i, r in ipairs(self.history) do
+    if r == request or r.xid == request.xid then
+      table.remove(self.history, i)
+      break
+    end
+  end
+  self.id_to_request[request.xid] = nil
+  request:clear_qfix_marks()
+end
+
 function Tracking:stop_all_requests()
   for _, r in pairs(self:active()) do
     r:stop()
