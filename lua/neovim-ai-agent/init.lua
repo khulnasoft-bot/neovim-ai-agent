@@ -249,13 +249,15 @@ end
 
 --- @param context neovim_ai_agent.Prompt
 function neovim_ai_agent.open_tutorial(context)
-  local tutorial = context:tutorial_data()
-  Window.create_split(tutorial.tutorial, tutorial.buffer, {
-    split_direction = "vertical",
-    window_opts = {
-      wrap = true,
-    },
-  })
+  Window.queue_action(function()
+    local tutorial = context:tutorial_data()
+    Window.create_split(tutorial.tutorial, tutorial.buffer, {
+      split_direction = "vertical",
+      window_opts = {
+        wrap = true,
+      },
+    })
+  end)
 end
 
 local OP_FILTERS = { "all", "search", "vibe", "visual", "tutorial" }
@@ -450,18 +452,20 @@ end
 
 --- @param request neovim_ai_agent.Prompt
 function neovim_ai_agent.open_qfix_for_request(request)
-  local items = QFix.to_qflist(request)
-  if #items == 0 then
-    print("there are no quickfix items to show")
-    return
-  end
+  Window.queue_action(function()
+    local items = QFix.to_qflist(request)
+    if #items == 0 then
+      print("there are no quickfix items to show")
+      return
+    end
 
-  vim.fn.setqflist(
-    {},
-    "r",
-    { title = "neovim-ai-agent Results", items = items }
-  )
-  vim.cmd("copen")
+    vim.fn.setqflist(
+      {},
+      "r",
+      { title = "neovim-ai-agent Results", items = items }
+    )
+    vim.cmd("copen")
+  end)
 end
 
 function neovim_ai_agent.stop_all_requests()
