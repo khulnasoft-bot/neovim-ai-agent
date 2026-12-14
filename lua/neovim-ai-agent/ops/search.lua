@@ -1,6 +1,7 @@
 local make_prompt = require("neovim-ai-agent.ops.make-prompt")
 local CleanUp = require("neovim-ai-agent.ops.clean-up")
 local QFixHelpers = require("neovim-ai-agent.ops.qfix-helpers")
+local QFix = require("neovim-ai-agent.ops.qfix")
 
 local make_observer = CleanUp.make_observer
 
@@ -14,6 +15,7 @@ local function create_search_locations(context, response)
     qfix_items = qf_list,
     response = response,
   }
+  QFix.attach(context, qf_list)
 
   if #qf_list > 0 then
     require("neovim-ai-agent").open_qfix_for_request(context)
