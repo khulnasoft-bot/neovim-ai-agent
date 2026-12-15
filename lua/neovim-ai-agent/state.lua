@@ -2,6 +2,7 @@ local utils = require("neovim-ai-agent.utils")
 local Agents = require("neovim-ai-agent.extensions.agents")
 local Extensions = require("neovim-ai-agent.extensions")
 local Tracking = require("neovim-ai-agent.state.tracking")
+local Schema = require("neovim-ai-agent.state.schema")
 local Window = require("neovim-ai-agent.window")
 
 local neovim_ai_agent_STATE_FILE = "state"
@@ -17,6 +18,7 @@ end
 --- @field display_errors boolean
 --- @field auto_add_skills boolean
 --- @field provider_override neovim_ai_agent.Providers.BaseProvider | nil
+--- @field provider_timeout number | nil
 --- @field __view_log_idx number
 --- @field __tmp_dir string | nil
 
@@ -31,8 +33,10 @@ end
 --- @field display_errors boolean
 --- @field provider_override neovim_ai_agent.Providers.BaseProvider?
 --- @field provider_extra_args string[]
+--- @field provider_timeout number?
 --- @field rules neovim_ai_agent.Agents.Rules
 --- @field tracking neovim_ai_agent.State.Tracking
+--- @field status_window neovim_ai_agent.StatusWindow?
 --- @field __tmp_dir string | nil
 local State = {}
 State.__index = State
@@ -61,11 +65,11 @@ local function get_tmp_dir(oos)
 end
 
 --- @param opts neovim_ai_agent.Options
---- @return neovim_ai_agent.State.Tracking.Serialized | nil
+--- @return { requests: table[] } | nil
 local function read_state_from_tmp(opts)
   local state_file =
     utils.named_tmp_file(get_tmp_dir(opts), neovim_ai_agent_STATE_FILE)
-  return utils.read_file_json_safe(state_file) --[[@as neovim_ai_agent.State.Tracking.Serialized]]
+  return Schema.read(state_file)
 end
 
 --- @param opts neovim_ai_agent.Options
@@ -76,6 +80,7 @@ function State.new(opts)
 
   neovim_ai_agent_state.provider_override = opts.provider
   neovim_ai_agent_state.provider_extra_args = opts.provider_extra_args or {}
+  neovim_ai_agent_state.provider_timeout = opts.provider_timeout
   neovim_ai_agent_state.completion = opts.completion or default_completion()
   neovim_ai_agent_state.completion.custom_rules = neovim_ai_agent_state.completion.custom_rules
     or {}
@@ -93,10 +98,19 @@ function State.new(opts)
 end
 
 function State:sync()
-  local tracking = self.tracking:serialize()
+  local ok, tracking = pcall(function()
+    return self.tracking:serialize()
+  end)
+  if not ok then
+    vim.notify(
+      "neovim-ai-agent: failed to serialize state: " .. tostring(tracking),
+      vim.log.levels.WARN
+    )
+    return
+  end
   local tmp = self:tmp_dir()
   local file = utils.named_tmp_file(tmp, neovim_ai_agent_STATE_FILE)
-  utils.write_file_json_safe(tracking, file)
+  Schema.write(tracking, file)
 end
 
 --- @return string

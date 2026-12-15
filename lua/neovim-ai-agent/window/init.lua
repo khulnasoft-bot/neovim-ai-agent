@@ -12,6 +12,34 @@ local M = {
   active_windows = {},
 }
 
+--- @type fun(): nil
+local action_queue = {}
+
+--- A window blocks queued actions when it is a real popup the user is
+--- interacting with. Status windows never block: they are passive indicators.
+--- @return boolean
+local function has_blocking_window()
+  for _, w in ipairs(M.active_windows) do
+    if w.type ~= "status" and M.valid(w) then
+      return true
+    end
+  end
+  return false
+end
+
+local function drain_queue()
+  while #action_queue > 0 and not has_blocking_window() do
+    local fn = table.remove(action_queue, 1)
+    local ok, err = pcall(fn)
+    if not ok then
+      vim.notify(
+        "neovim-ai-agent: queued window action failed: " .. tostring(err),
+        vim.log.levels.WARN
+      )
+    end
+  end
+end
+
 local nsid = vim.api.nvim_create_namespace("neovim-ai-agent.window.error")
 local legend_nsid =
   vim.api.nvim_create_namespace("neovim-ai-agent.window.legend")
@@ -594,6 +622,8 @@ function M.capture_select_input(name, opts)
     M.clear_active_popups()
     opts.cb(true, line or "")
   end, { buffer = win.buf_id, nowait = true })
+
+  return win
 end
 
 function M.clear_active_popups()
@@ -601,6 +631,7 @@ function M.clear_active_popups()
     window_close(window)
   end
   M.active_windows = {}
+  drain_queue()
 end
 
 --- @return neovim_ai_agent.window.Window
@@ -680,11 +711,25 @@ function M.is_active_window(win)
   return false
 end
 
+--- Runs fn immediately when no interactive popup is active, otherwise
+--- queues it to run (in order) once the popups close. Status windows and
+--- result windows never block the queue.
+--- @param fn fun(): nil
+function M.queue_action(fn)
+  if has_blocking_window() then
+    table.insert(action_queue, fn)
+  else
+    fn()
+  end
+end
+
+--- @return number
+function M.pending_actions()
+  return #action_queue
+end
+
 --- @param win neovim_ai_agent.window.Window
 function M.close(win)
-  if not M.valid(win) then
-    return
-  end
   window_close(win)
   for i, active_win in ipairs(M.active_windows) do
     if active_win.win_id == win.win_id then
@@ -692,6 +737,7 @@ function M.close(win)
       break
     end
   end
+  drain_queue()
 end
 
 --- @class neovim_ai_agent.window.SplitWindowOpts

@@ -6,6 +6,7 @@ local copy = utils.copy
 local get_id = require("neovim-ai-agent.id")
 local Range = require("neovim-ai-agent.geo").Range
 local Time = require("neovim-ai-agent.time")
+local QFix = require("neovim-ai-agent.ops.qfix")
 
 --- you can only set those marks after the visual selection is removed
 local function set_selection_marks()
@@ -31,6 +32,11 @@ local filetype_map = {
 --- @class neovim_ai_agent.Prompt.Serialized
 --- @field data neovim_ai_agent.Prompt.Data
 --- @field user_prompt string
+--- @field state neovim_ai_agent.Prompt.EndingState?
+--- @field operation neovim_ai_agent.Prompt.Operation?
+--- @field started_at number?
+--- @field provider string?
+--- @field session_id string?
 --- @class neovim_ai_agent.Prompt.Data.Search
 --- @field type "search"
 --- @field qfix_items neovim_ai_agent.Search.Result[]
@@ -66,10 +72,20 @@ local filetype_map = {
 --- @field agent_context string[]
 --- @field tmp_file string
 --- @field marks table<string, neovim_ai_agent.Mark>
+--- @field qfix_marks table<number, neovim_ai_agent.Mark>?
 --- @field logger neovim_ai_agent.Logger
 --- @field xid number
 --- @field clean_ups (fun(): nil)[]
 --- @field neovim_ai_agent neovim_ai_agent.State
+--- @field session_id string?
+--- provider session this request belongs to; captured from provider output
+--- and used by follow-up requests to continue the same session
+--- @field resume_session boolean?
+--- when true the provider is asked to continue session_id instead of
+--- starting a new session
+--- @field provider_name string?
+--- @field provider_override neovim_ai_agent.Providers.BaseProvider?
+--- per-request provider, used by follow-ups to keep the original provider
 ---@diagnostic disable-next-line: undefined-doc-name
 --- @field _proc vim.SystemObj?
 local Prompt = {}
@@ -80,6 +96,18 @@ Prompt.__previous_contexts = {}
 
 --- @type table<number, neovim_ai_agent.Prompt>
 Prompt.__context_by_id = {}
+
+--- Reconciles the in-flight status window with the current request state.
+--- Called synchronously on every request lifecycle transition so window
+--- creation and removal never depend on polling timing.
+--- @param context neovim_ai_agent.Prompt
+local function sync_status_window(context)
+  local state = context.neovim_ai_agent
+  local status_window = state and state.status_window
+  if status_window then
+    status_window:sync()
+  end
+end
 
 --- @param context  neovim_ai_agent.Prompt
 --- @param neovim_ai_agent neovim_ai_agent.State
@@ -99,6 +127,7 @@ local function set_defaults(context, neovim_ai_agent)
   context.xid = xid
   context.full_path = full_path
   context.marks = {}
+  context.qfix_marks = {}
   context.started_at = Time.now()
 end
 
@@ -112,17 +141,29 @@ end
 --- @param data neovim_ai_agent.Prompt.Serialized
 --- @return neovim_ai_agent.Prompt
 function Prompt.deserialize(neovim_ai_agent, data)
+  local xid = get_id()
+  local state = data.state
+  if state ~= "failed" and state ~= "cancelled" then
+    state = "success"
+  end
   local prompt = setmetatable({
     neovim_ai_agent = neovim_ai_agent,
     data = data.data,
     operation = data.data.type,
     user_prompt = data.user_prompt,
-    started_at = Time.now(),
+    started_at = type(data.started_at) == "number" and data.started_at
+      or Time.now(),
 
-    --- we should only sync successful requests
-    state = "success",
+    --- we should only sync completed requests
+    state = state,
 
-    xid = get_id(),
+    xid = xid,
+    clean_ups = {},
+    marks = {},
+    qfix_marks = {},
+    logger = Logger:set_id(xid),
+    session_id = type(data.session_id) == "string" and data.session_id or nil,
+    provider_name = type(data.provider) == "string" and data.provider or nil,
   }, Prompt)
   assert(prompt:valid(), "prompt is not valid from data")
   return prompt
@@ -130,10 +171,30 @@ end
 
 --- @return neovim_ai_agent.Prompt.Serialized
 function Prompt:serialize()
-  assert(self.state == "success", "you can only serialize successful prompts")
+  assert(
+    self.state == "success"
+      or self.state == "failed"
+      or self.state == "cancelled",
+    "you can only serialize completed prompts"
+  )
+  local provider = self.provider_override
+    or self.neovim_ai_agent.provider_override
+    or BaseProvider.OpenCodeProvider
+  local provider_name = self.provider_name
+    or (
+      provider
+        and provider._get_provider_name
+        and provider:_get_provider_name()
+      or nil
+    )
   return {
     data = self.data,
     user_prompt = self.user_prompt,
+    state = self.state,
+    operation = self.operation,
+    started_at = self.started_at,
+    provider = provider_name,
+    session_id = self.session_id,
   }
 end
 
@@ -188,10 +249,18 @@ function Prompt.visual(neovim_ai_agent)
   return context
 end
 
+--- Canonical one-line summary. Non-success terminal states are prefixed so
+--- history lists stay unambiguous (e.g. "failed search: find bugs").
 --- @return string
 function Prompt:summary()
   local prompt_str = utils.split_with_count(self.user_prompt, 8)
-  return string.format("%s: %s", self.operation, table.concat(prompt_str, " "))
+  local prefix = self.state ~= "success" and (self.state .. " ") or ""
+  return string.format(
+    "%s%s: %s",
+    prefix,
+    self.operation,
+    table.concat(prompt_str, " ")
+  )
 end
 
 --- @param neovim_ai_agent neovim_ai_agent.State
@@ -234,22 +303,84 @@ function Prompt.search(neovim_ai_agent)
   return context
 end
 
+--- @type table<string, table<string, boolean>>
+local valid_transitions = {
+  ready = { requesting = true, cancelled = true, failed = true },
+  requesting = { success = true, failed = true, cancelled = true },
+  success = {},
+  failed = {},
+  cancelled = {},
+}
+
+--- Validates and applies a request state transition. Invalid transitions
+--- (duplicates, completions after cancel, etc.) are rejected and logged.
+--- @param state neovim_ai_agent.Prompt.State
+--- @return boolean
+function Prompt:_transition(state)
+  local from = self.state
+  local allowed = valid_transitions[from]
+  if not (allowed and allowed[state]) then
+    self.logger:warn(
+      "invalid request state transition",
+      "from",
+      from,
+      "to",
+      state
+    )
+    return false
+  end
+  self.state = state
+  return true
+end
+
 --- @param obs neovim_ai_agent.Providers.Observer | nil
 function Prompt:_observer(obs)
   return {
     on_start = function()
-      self.state = "requesting"
+      if not self:_transition("requesting") then
+        return
+      end
       self.neovim_ai_agent.tracking:track(self)
+      sync_status_window(self)
 
       if obs then
         obs.on_start()
       end
     end,
     on_complete = function(status, res)
-      self.state = status
-      if obs then
-        obs.on_complete(status, res)
+      if self:_transition(status) then
+        sync_status_window(self)
+        if obs then
+          local ok, err = pcall(obs.on_complete, status, res)
+          if not ok then
+            self.logger:error(
+              "observer on_complete callback failed",
+              "operation",
+              self.operation,
+              "status",
+              status,
+              "error",
+              err
+            )
+            if self.state == "success" then
+              -- an internal callback failure means the request failed even
+              -- though the provider reported success
+              self.state = "failed"
+            end
+          end
+        end
+      else
+        self.logger:debug(
+          "ignoring completion for request in terminal state",
+          "state",
+          self.state,
+          "status",
+          status
+        )
       end
+      vim.schedule(function()
+        self:_terminate()
+      end)
     end,
     on_stderr = function(line)
       if obs then
@@ -289,15 +420,26 @@ function Prompt:start_request(observer)
     'state is not "ready" when attempting to start a request'
   )
 
+  local obs = self:_observer(observer)
+  local provider = self.provider_override
+    or self.neovim_ai_agent.provider_override
+    or BaseProvider.OpenCodeProvider
+  if provider and provider._get_provider_name then
+    self.provider_name = provider:_get_provider_name()
+  end
+
   local ok = self:finalize()
-  l:assert(ok, "context failed to finalize")
+  if not ok then
+    l:error("context failed to finalize")
+    -- track the failed request so it shows up in history for debugging
+    self.neovim_ai_agent.tracking:track(self)
+    obs.on_complete("failed", "unable to prepare request files")
+    return
+  end
 
   --- TODO: create a prompt context class that can actually organize.
   --- do not do this during the request context refactoring, but next
   local prompt = table.concat(self.agent_context, "\n")
-  local obs = self:_observer(observer)
-  local provider = self.neovim_ai_agent.provider_override
-    or BaseProvider.OpenCodeProvider
 
   self:save_prompt(prompt)
   l:debug("start", "prompt", prompt)
@@ -324,7 +466,10 @@ function Prompt:cancel()
     return
   end
 
-  self.state = "cancelled"
+  if not self:_transition("cancelled") then
+    return
+  end
+  sync_status_window(self)
   local proc = self._proc
   ---@diagnostic disable-next-line: undefined-field
   if proc and proc.pid then
@@ -375,11 +520,40 @@ function Prompt:qfix_data()
 end
 
 function Prompt:stop()
+  if self._stopped then
+    return
+  end
+  self._stopped = true
+
   self:cancel()
   self:clear_marks()
 
-  for _, cb in ipairs(self.clean_ups) do
-    cb()
+  for _, cb in ipairs(self.clean_ups or {}) do
+    local ok, err = pcall(cb)
+    if not ok then
+      self.logger:error(
+        "clean_up callback failed",
+        "operation",
+        self.operation,
+        "error",
+        err
+      )
+    end
+  end
+
+  sync_status_window(self)
+end
+
+--- The single terminal boundary for a request. Cleanup and state
+--- synchronization run exactly once no matter how the request ended.
+function Prompt:_terminate()
+  if self._terminated then
+    return
+  end
+  self._terminated = true
+  self:stop()
+  if self.neovim_ai_agent then
+    self.neovim_ai_agent:sync()
   end
 end
 
@@ -523,6 +697,12 @@ function Prompt:clear_marks()
   for _, mark in pairs(self.marks) do
     mark:delete()
   end
+end
+
+--- Quickfix marks are kept after a successful request so reopened results
+--- keep tracking edits; they are released when the request leaves history.
+function Prompt:clear_qfix_marks()
+  QFix.clear(self)
 end
 
 return Prompt

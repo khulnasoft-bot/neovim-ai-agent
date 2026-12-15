@@ -134,6 +134,8 @@ See search for more details
 | `search` | `fun(opts: neovim_ai_agent.ops.SearchOpts): neovim_ai_agent.TraceID` | - |
 | `vibe` | `fun(opts?: neovim_ai_agent.ops.Opts): neovim_ai_agent.TraceID \| nil` | - |
 | `open` | `fun(): nil` | - |
+| `retry` | `fun(request: neovim_ai_agent.Prompt): nil` | - |
+| `followup` | `fun(request: neovim_ai_agent.Prompt, opts?: neovim_ai_agent.ops.Opts): neovim_ai_agent.TraceID \| nil` | - |
 | `visual` | `fun(opts: neovim_ai_agent.ops.Opts): neovim_ai_agent.TraceID` | - |
 | `view_logs` | `fun(): nil` | - |
 | `stop_all_requests` | `fun(): nil` | - |
@@ -156,10 +158,33 @@ will ask opencode or whatever provider currently being used to perform a vibe
 session.
 
 #### open
-Opens a selection window for you to select the last interaction to open
-and display its contents in a way that makes sense for its type.  For
-search and vibe, it will open the qfix window.  For tutorial, it will open
-the tutorial window.
+Opens a history browser over previous requests (success, failed, and
+cancelled), newest first. Select an entry to open its result; failed and
+cancelled entries can be retried or deleted instead.
+
+| Key | Action |
+| --- | --- |
+| `Enter` | Open the selected result (quickfix for search/vibe, window for tutorial) |
+| `d` | Delete the selected request from history and persisted state |
+| `r` | Retry the selected request with its stored prompt |
+| `f` | Follow up on the selected request's provider session (search/vibe only) |
+| `o` | Cycle the operation filter (all/search/vibe/visual/tutorial) |
+| `e` | Cycle the state filter (all/success/failed/cancelled) |
+| `q` | Close the window |
+
+#### retry
+Re-runs a previous request's operation using only its stored prompt text
+and the current provider configuration. Runtime state from the old request
+is never reused. `visual` requests cannot be retried.
+
+#### followup
+Continues the provider session of a completed `search`/`vibe` request when
+the provider supports sessions (currently OpenCode and Claude Code). The
+new request reuses the original provider and session id, so the provider
+sees the follow-up as part of the same conversation. Providers without
+session support continue to work one-shot; `followup` returns `nil` for
+them or when the request has no session id. Session ids are stored as
+request metadata and redacted from logs.
 
 #### visual
 takes your current selection and sends that along with the prompt provided and replaces
@@ -217,6 +242,7 @@ No description.
 | `md_files` | `string[] \| nil` | - |
 | `provider` | `neovim_ai_agent.Providers.BaseProvider \| nil` | - |
 | `provider_extra_args` | `string[] \| nil` | - |
+| `provider_timeout` | `number \| nil` | - |
 | `display_errors` | `boolean \| nil` | - |
 | `auto_add_skills` | `boolean \| nil` | - |
 | `completion` | `neovim_ai_agent.Completion \| nil` | - |
@@ -240,7 +266,14 @@ No description.
 No description.
 
 #### provider_extra_args
-No description.
+Extra arguments appended to the provider command. This is the **only** way
+to enable flags that bypass permission prompts (see
+[provider trust](#provider-trust-and-dangerous-flags)). Every element must
+be a non-empty string; invalid values are rejected at `setup()`.
+
+#### provider_timeout
+Milliseconds before a provider process is killed. When unset, the provider
+CLI's own behavior applies. Useful for providers that can hang.
 
 #### display_errors
 No description.
@@ -444,12 +477,17 @@ Referenced content is resolved and injected into the AI context automatically. R
 
 Multiple AI CLI backends are supported. Set `provider` in `setup()` to switch; an explicit `model` always overrides the default.
 
-| Provider | CLI tool | Default model |
-| --- | --- | --- |
-| `OpenCodeProvider` (default) | `opencode` | `opencode/claude-sonnet-4-5` |
-| `ClaudeCodeProvider` | `claude` | `claude-sonnet-4-5` |
-| `CursorAgentProvider` | `cursor-agent` | `sonnet-4.5` |
-| `GeminiCLIProvider` | `gemini` | `auto` |
+| Provider | CLI tool | Default model | Model listing | Sessions | Trust policy |
+| --- | --- | --- | --- | --- | --- |
+| `OpenCodeProvider` (default) | `opencode` | `opencode/claude-sonnet-4-5` | dynamic | no | none |
+| `ClaudeCodeProvider` | `claude` | `claude-sonnet-4-5` | static | no | opt-in flags |
+| `CursorAgentProvider` | `cursor-agent` | `sonnet-4.5` | dynamic | no | opt-in flags |
+| `KiroProvider` | `kiro-cli` | `claude-sonnet-4.5` | none | no | opt-in flags |
+| `GeminiCLIProvider` | `gemini` | `auto` | none | no | none |
+
+- **Model listing** — `dynamic` providers can enumerate models from the CLI (`fetch_models`), `static` returns a built-in list, `none` means unsupported.
+- **Sessions** — whether the provider supports follow-up/session requests. All current providers are `false`; follow-up requests are tracked as separate requests.
+- **Trust policy** — `opt-in flags` means the provider ships flags that bypass its own permission prompts. They are **never** added automatically.
 
 ```lua
 neovim_ai_agent.setup({
@@ -457,6 +495,61 @@ neovim_ai_agent.setup({
   model = "claude-sonnet-4-5", -- optional
 })
 ```
+
+### Provider trust and dangerous flags
+
+Some provider CLIs can skip their interactive permission prompts entirely. neovim-ai-agent deliberately does **not** pass those flags by default — your provider's normal permission/trust settings apply to every request.
+
+Each provider declares its dangerous flags in `provider.capabilities.dangerous_flags`. To opt in, pass them explicitly:
+
+```lua
+neovim_ai_agent.setup({
+  provider = neovim_ai_agent.Providers.ClaudeCodeProvider,
+  -- ⚠️ bypasses claude's permission prompts for every request
+  provider_extra_args = { "--dangerously-skip-permissions" },
+})
+```
+
+Only enable these if you understand the implications: the provider CLI can read, write, and execute with your full user privileges.
+
+### Provider process handling
+
+- The provider command and `provider_extra_args` are validated before the process starts; a missing executable or malformed args fails the request cleanly with the provider name instead of crashing.
+- Non-zero exits report the provider name, exit code, signal, and the last lines of stderr in the request logs.
+- `provider_timeout` (milliseconds) kills hung provider processes.
+- `stop_all_requests()` kills in-flight provider processes.
+
+## State, logs, and troubleshooting
+
+### Temporary files and persisted state
+
+Everything request-related lives under `tmp_dir` (default `./tmp`, expand `~` etc. with `vim.fn.expand`):
+
+| Path | Contents |
+| --- | --- |
+| `<tmp_dir>/neovim-ai-agent-<id>` | Provider response file for an in-flight request |
+| `<tmp_dir>/neovim-ai-agent-<id>-prompt` | The assembled prompt sent to the provider |
+| `<tmp_dir>/neovim-ai-agent-state` | Persisted request history (versioned JSON, schema v1) |
+
+The state file restores search/vibe/tutorial history across Neovim restarts. It is schema-versioned: newer versions are ignored with a warning, legacy unversioned files are migrated, and malformed entries are dropped individually. In-memory state is never affected by write failures.
+
+### Logs
+
+Configure `logger.path` to write logs to a file (see [Basic Setup](#basic-setup)). Without it, logs go to the message area / `:messages`. `view_logs()` opens a picker to inspect any past request's logs.
+
+> [!WARNING]
+> Logs can contain secrets (API keys in env, file contents). Scrub the `query` field before sharing.
+
+### Troubleshooting
+
+| Symptom | Likely cause / fix |
+| --- | --- |
+| `ProviderName: executable not found: <cli>` | The provider CLI isn't on `PATH`. Install it and restart Neovim, or pick another `provider`. |
+| Request fails with `process failed (code: N)` | The provider exited non-zero. Check `view_logs()` for stderr tail, provider auth (`claude login`, `opencode auth`, etc.), and `provider_timeout`. |
+| Completions (`#`, `@`) don't resolve | Requires an LSP-capable setup for `@` file completion and the configured `completion.source` (`cmp` or `blink`) for `#` rules. |
+| Old requests reappear after restart | Expected — history is restored from `<tmp_dir>/neovim-ai-agent-state`. Delete entries in the `open()` browser or remove the file. |
+| State file warnings on startup | A newer plugin version wrote the file, or it was corrupted. The plugin ignores/migrates it safely; delete the file to start fresh. |
+| Request hangs | Set `provider_timeout`, or `<leader>9x`-style `stop_all_requests()` to kill the process. |
 
 ## Extensions
 

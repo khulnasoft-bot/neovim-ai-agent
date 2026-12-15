@@ -7,10 +7,9 @@ local M = {}
 --- @field on_stderr? fun(line: string): nil
 --- @field on_start? fun(): nil
 
---- @param context neovim_ai_agent.Prompt
 --- @param obs_or_fn neovim_ai_agent.Providers.PartialObserver | neovim_ai_agent.Providers.on_complete
 --- @return neovim_ai_agent.Providers.Observer
-M.make_observer = function(context, obs_or_fn)
+M.make_observer = function(obs_or_fn)
   --- @type neovim_ai_agent.Providers.PartialObserver
   local obs = type(obs_or_fn) == "table" and obs_or_fn
     or {
@@ -23,11 +22,9 @@ M.make_observer = function(context, obs_or_fn)
       end
     end,
     on_complete = function(status, res)
-      pcall(obs.on_complete, status, res)
-      vim.schedule(function()
-        context:stop()
-        context.neovim_ai_agent:sync()
-      end)
+      -- errors propagate to the prompt observer boundary, which logs them,
+      -- transitions the request to failed, and runs the terminal cleanup
+      obs.on_complete(status, res)
     end,
     on_stderr = function(line)
       if obs.on_stderr then
